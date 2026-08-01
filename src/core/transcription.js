@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import Groq from 'groq-sdk';
+import Groq from 'groq-sdk/index.js';
 import { config, ROOT_DIR } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
@@ -287,6 +287,89 @@ async function translateWithGroq(text, language) {
 }
 
 /**
+ * Translate transcript segments to target language using Groq Chat API.
+ * Translates each segment's text while preserving timestamps.
+ */
+async function translateSegmentsWithGroq(segments, language) {
+    if (!config.groqApiKey || !segments || segments.length === 0) return segments;
+
+    const groq = new Groq({ apiKey: config.groqApiKey });
+    const targetName = LANGUAGE_NAMES[language] || language;
+
+    logger.info({ targetLanguage: language, segmentCount: segments.length }, 'sending segments to Groq Chat for translation');
+
+    try {
+        let systemPrompt;
+
+        if (language === 'auto') {
+            systemPrompt =
+                'You are a professional multilingual transcriber. ' +
+                'The user will provide a JSON array of transcript segments with start, end, and text. ' +
+                'The text may be in any language. ' +
+                'Steps:\n' +
+                '1. Identify the original language of the text.\n' +
+                '2. Translate each segment text into English.\n' +
+                '3. If the original text was NOT already in English, provide a romanized transliteration ' +
+                'of each segment text in English/Latin script.\n' +
+                'Output format: Return a JSON object with a "segments" property containing an array ' +
+                'with the same structure but with translated/romanized text. ' +
+                'Each object must have: start, end, text. ' +
+                'If the original text is already in English, just output the text as-is with no extra labels.';
+        } else if (language === 'en') {
+            systemPrompt =
+                'You are a professional transcriber. The user will provide a JSON array of transcript segments. ' +
+                'If any segment text contains non-Latin script, provide a romanized transliteration ' +
+                'in English/Latin letters. Preserve meaning and tone. ' +
+                'Output a JSON object with a "segments" property containing an array ' +
+                'with the same structure (start, end, text). ' +
+                'If the text is already in Latin script, output it as-is.';
+        } else {
+            const usesLatin = ['en', 'es', 'fr', 'de', 'pt', 'it', 'nl', 'pl', 'cs', 'sk',
+                'hu', 'ro', 'hr', 'sl', 'sv', 'no', 'da', 'fi', 'is', 'et', 'lv', 'lt',
+                'tr', 'id', 'ms', 'tl', 'sw', 'af', 'vi', 'tl'].includes(language);
+
+            systemPrompt = usesLatin
+                ? `You are a professional translator. Translate each segment text into ${targetName}. ` +
+                  `Preserve the original meaning, tone, and formatting. ` +
+                  `Output a JSON object with a "segments" property containing an array ` +
+                  `with the same structure (start, end, text). Nothing else.`
+                : `You are a professional translator. Translate each segment text into ${targetName}. ` +
+                  `Output a JSON object with a "segments" property containing an array ` +
+                  `with the same structure (start, end, text). ` +
+                  `For non-Latin scripts, provide TWO fields: text (native script) and text_roman (Roman letters). ` +
+                  `Preserve the original meaning, tone, and formatting.`;
+        }
+
+        const segmentsJson = JSON.stringify({ segments: segments.map(s => ({ start: s.start, end: s.end, text: s.text })) });
+
+        const chat = await groq.chat.completions.create({
+            model: 'llama-3.3-70b-versatile',
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: segmentsJson },
+            ],
+            temperature: 0.3,
+            max_completion_tokens: 8192,
+            response_format: { type: 'json_object' },
+        });
+
+        const translatedContent = chat.choices?.[0]?.message?.content;
+        if (translatedContent) {
+            const parsed = JSON.parse(translatedContent);
+            const translatedSegments = parsed.segments;
+            if (Array.isArray(translatedSegments)) {
+                logger.info({ translatedCount: translatedSegments.length }, 'segments translation complete');
+                return translatedSegments;
+            }
+        }
+    } catch (err) {
+        logger.warn({ err: err.message, language }, 'segments translation failed, falling back to original');
+    }
+
+    return segments;
+}
+
+/**
  * Save transcript text and structured JSON to the downloads directory.
  * Returns { txtPath, jsonPath, txtFilename, jsonFilename }.
  */
@@ -341,11 +424,16 @@ export async function transcribeAudio(job) {
 
         // Step 2: Transcribe with Groq
         jobStore.update(job.id, { status: JobStatus.PROCESSING, progress: 50 });
-        const { text: rawText, segments } = await transcribeWithGroq(audioPath);
+        const { text: rawText, segments: rawSegments } = await transcribeWithGroq(audioPath);
 
         // Step 2b: Translate to target language via Groq Chat if not English
         const language = job.language || 'en';
         const text = await translateWithGroq(rawText, language);
+
+        // Step 2c: Translate segments to match the target language
+        const segments = (language !== 'en' && language !== 'auto') && rawSegments && rawSegments.length > 0
+            ? await translateSegmentsWithGroq(rawSegments, language)
+            : rawSegments;
 
         // Step 3: Save transcript files
         jobStore.update(job.id, { status: JobStatus.PROCESSING, progress: 80 });

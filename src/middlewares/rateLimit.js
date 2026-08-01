@@ -5,6 +5,9 @@ export const apiLimiter = rateLimit({
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
+  // Health checks must not be rate-limited: monitoring/CI calls them frequently
+  // and apply origin access checks that reset per call.
+  skip: (req) => req.path === '/health',
   message: {
     success: false,
     error: { code: 'RATE_LIMIT', message: 'Too many requests, please try again later.' },

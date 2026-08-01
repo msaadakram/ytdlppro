@@ -188,8 +188,9 @@ export async function seedDemoData(userId) {
 
   // Seeded invoices for the billing tab (3 months of Pro).
   const invoices = [];
+  const nowDate = new Date(now);
   for (let i = 0; i < 3; i++) {
-    const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const month = new Date(nowDate.getFullYear(), nowDate.getMonth() - i, 1);
     invoices.push({
       user_id: userId,
       stripe_invoice_id: null,
@@ -198,7 +199,7 @@ export async function seedDemoData(userId) {
       currency: 'usd',
       status: 'Paid',
       period_start: month,
-      period_end: new Date(now.getFullYear(), now.getMonth() - i + 1, 0),
+      period_end: new Date(nowDate.getFullYear(), nowDate.getMonth() - i + 1, 0),
       hosted_url: null,
       pdf_url: null,
       created_at: month,

@@ -1,20 +1,19 @@
 import { getDb, ObjectId } from '../../db/index.js';
 import { wrapAsync } from '../../middlewares/error.js';
-import { Errors } from '../../utils/HttpError.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
 function startOfDay(d) {
   const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
+  x.setUTCHours(0, 0, 0, 0);
   return x;
 }
 
 function startOfWeek(d) {
   // Week starts on Monday.
   const x = startOfDay(d);
-  const dow = (x.getDay() + 6) % 7; // Mon=0 ... Sun=6
-  x.setDate(x.getDate() - dow);
+  const dow = (x.getUTCDay() + 6) % 7; // Mon=0 ... Sun=6
+  x.setUTCDate(x.getUTCDate() - dow);
   return x;
 }
 
@@ -55,6 +54,7 @@ export const getOverview = wrapAsync(async (req, res) => {
     prev7Calls,
     platformsAgg,
     successAgg,
+    prevSuccessAgg,
   ] = await Promise.all([
     db.collection('downloads').countDocuments({ user_id: uid }),
     db.collection('downloads').countDocuments({ user_id: uid, created_at: { $gte: last7Start } }),
@@ -68,12 +68,19 @@ export const getOverview = wrapAsync(async (req, res) => {
       { $match: { user_id: uid, created_at: { $gte: last7Start } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]).toArray(),
+    db.collection('usage_events').aggregate([
+      { $match: { user_id: uid, created_at: { $gte: prev7Start, $lt: last7Start } } },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
+    ]).toArray(),
   ]);
 
   const platformsUsed = platformsAgg.length;
   const totalCalls7 = last7Calls;
   const success7 = successAgg.find((s) => s._id === 'success')?.count || 0;
   const successRate = totalCalls7 ? (success7 / totalCalls7) * 100 : 0;
+  const totalPrev7 = prev7Calls;
+  const successPrev7 = prevSuccessAgg.find((s) => s._id === 'success')?.count || 0;
+  const successRatePrev = totalPrev7 ? (successPrev7 / totalPrev7) * 100 : 0;
 
   res.json({
     success: true,
@@ -86,7 +93,7 @@ export const getOverview = wrapAsync(async (req, res) => {
         downloads: Number(pctChange(last7Downloads, prev7Downloads).toFixed(1)),
         apiCalls: Number(pctChange(callsToday, callsYesterday || 0).toFixed(1)),
         platforms: platformsUsed, // no meaningful delta; mirror count
-        successRate: 0, // kept neutral; success-rate delta rarely meaningful
+        successRate: Number(pctChange(successRate, successRatePrev).toFixed(1)),
       },
     },
   });
@@ -129,27 +136,30 @@ export const getTimeseries = wrapAsync(async (req, res) => {
     },
   ]).toArray();
 
+  // Index rows by week-start timestamp for O(1) lookup. Rows outside any bucket
+  // (shouldn't happen, since aggregation returns the same Monday boundaries)
+  // are simply dropped.
+  const byWeek = new Map();
+  for (const r of rows) {
+    const ws = r._id.weekStart;
+    if (!(ws instanceof Date)) continue;
+    // Snap row.start to the Monday of its week (already Monday from $dateFromParts).
+    const key = ws.getTime();
+    const bucket = byWeek.get(key) || { calls: 0, errors: 0 };
+    bucket.calls += r.count;
+    if (r._id.status === 'error') bucket.errors += r.count;
+    byWeek.set(key, bucket);
+  }
+
   // Build contiguous weekly buckets so the chart always shows N weeks even with gaps.
   const buckets = [];
   for (let i = weeks - 1; i >= 0; i--) {
     const start = new Date(thisWeekStart.getTime() - i * 7 * DAY);
-    const end = new Date(start.getTime() + 7 * DAY);
-    const calls = rows
-      .filter((r) => {
-        const ws = r._id.weekStart;
-        return ws && ws.getTime() >= start.getTime() && ws.getTime() < end.getTime();
-      })
-      .reduce((sum, r) => sum + r.count, 0);
-    const errors = rows
-      .filter((r) => {
-        const ws = r._id.weekStart;
-        return ws && ws.getTime() >= start.getTime() && ws.getTime() < end.getTime() && r._id.status === 'error';
-      })
-      .reduce((sum, r) => sum + r.count, 0);
+    const agg = byWeek.get(start.getTime()) || { calls: 0, errors: 0 };
     buckets.push({
       bucket: formatBucketLabel(start, 'week'),
-      calls,
-      errors,
+      calls: agg.calls,
+      errors: agg.errors,
     });
   }
 
@@ -251,5 +261,3 @@ function formatDownloadRow(row) {
     completed_at: row.completed_at,
   };
 }
-
-export { Errors };
