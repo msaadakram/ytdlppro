@@ -66,6 +66,11 @@ function publicUserShape(user) {
     last_name: user.last_name || null,
     plan: user.plan || 'free',
     plan_expires_at: user.plan_expires_at || null,
+    avatar_url: user.avatar_url || null,
+    provider: user.provider || (user.google_id ? 'google' : 'local'),
+    google_id: user.google_id || null,
+    email_verified: user.email_verified ?? null,
+    has_password: Boolean(user.password_hash),
     notifications: user.notifications || null,
     created_at: user.created_at || null,
   };

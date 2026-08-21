@@ -20,7 +20,9 @@ export async function connectDb() {
 
   // User + dashboard collections
   await db.collection('users').createIndex({ email: 1 }, { unique: true });
+  await db.collection('users').createIndex({ google_id: 1 }, { sparse: true });
   await db.collection('user_sessions').createIndex({ id: 1 }, { unique: true });
+  await db.collection('user_sessions').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   await db.collection('api_keys').createIndex({ user_id: 1 });
   await db.collection('api_keys').createIndex({ key_hash: 1 }, { unique: true });
   await db.collection('downloads').createIndex({ user_id: 1, created_at: -1 });

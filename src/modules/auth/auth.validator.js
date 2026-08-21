@@ -13,6 +13,12 @@ export const loginSchema = z.object({
 });
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'Current password is required'),
+  currentPassword: z.string().optional().default(''),
   newPassword: z.string().min(6, 'New password must be at least 6 characters').max(200),
+});
+
+export const googleAuthSchema = z.object({
+  id_token: z.string().min(10, 'id_token is required'),
+  // Optional: access_token flow fallback
+  access_token: z.string().optional(),
 });

@@ -63,6 +63,11 @@ export const config = {
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
   stripeProPriceId: process.env.STRIPE_PRO_PRICE_ID || '',
+
+  // Google OAuth — required for Google Sign-In. Get Client ID from Google Cloud Console.
+  // https://console.cloud.google.com/apis/credentials
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
 };
 
 export const ROOT_DIR = ROOT;
