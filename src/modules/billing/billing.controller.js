@@ -4,6 +4,7 @@ import { getPlan, PLANS } from '../../config/billing.js';
 import { getStripe } from './stripe.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { Errors } from '../../utils/HttpError.js';
+import { notifyPlanChanged } from '../../core/notify.js';
 
 function publicInvoiceShape(inv) {
   return {
@@ -155,6 +156,8 @@ export const setPlan = wrapAsync(async (req, res) => {
     { $set: { plan, plan_expires_at: renews, updated_at: now } },
   );
 
+  notifyPlanChanged(req.user.id, plan).catch(() => {});
+
   const updated = getPlan(plan);
   res.json({
     success: true,
@@ -215,6 +218,7 @@ export const stripeWebhook = wrapAsync(async (req, res) => {
             },
           },
         );
+        notifyPlanChanged(userId, 'pro').catch(() => {});
       }
       break;
     }
@@ -251,6 +255,10 @@ export const stripeWebhook = wrapAsync(async (req, res) => {
         { stripe_customer_id: customerId },
         { $set: { plan: 'free', plan_expires_at: null, updated_at: new Date() } },
       );
+      const downgradeUser = await db.collection('users').findOne({ stripe_customer_id: customerId });
+      if (downgradeUser) {
+        notifyPlanChanged(downgradeUser._id.toString(), 'free').catch(() => {});
+      }
       break;
     }
     default:

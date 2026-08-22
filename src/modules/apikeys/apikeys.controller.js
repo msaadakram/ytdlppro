@@ -2,6 +2,7 @@ import { getDb, ObjectId } from '../../db/index.js';
 import { generateApiKey, hashApiKey, API_KEY_PREFIX } from '../../middlewares/userAuth.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { Errors } from '../../utils/HttpError.js';
+import { notifyApiKeyCreated, notifyApiKeyRevoked } from '../../core/notify.js';
 
 function maskKey(prefix) {
   // `prefix` is the first 12 chars of the real key (e.g. df_live_abc12...).
@@ -49,6 +50,8 @@ export const createKey = wrapAsync(async (req, res) => {
 
   const key = await db.collection('api_keys').findOne({ _id: insert.insertedId });
 
+  notifyApiKeyCreated(req.user.id, key).catch(() => {});
+
   res.status(201).json({
     success: true,
     data: {
@@ -61,14 +64,19 @@ export const createKey = wrapAsync(async (req, res) => {
 
 export const deleteKey = wrapAsync(async (req, res) => {
   const db = getDb();
+  const filter = {
+    _id: new ObjectId(req.params.id),
+    user_id: new ObjectId(req.user.id),
+  };
+  const key = await db.collection('api_keys').findOne(filter);
   const result = await db.collection('api_keys').updateOne(
-    {
-      _id: new ObjectId(req.params.id),
-      user_id: new ObjectId(req.user.id),
-    },
+    filter,
     { $set: { revoked: true } },
   );
   if (result.matchedCount === 0) throw Errors.NotFound('API key not found');
+  if (key && key.revoked !== true) {
+    notifyApiKeyRevoked(req.user.id, key).catch(() => {});
+  }
   res.json({ success: true, data: { message: 'API key revoked' } });
 });
 

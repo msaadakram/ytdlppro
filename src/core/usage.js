@@ -1,5 +1,6 @@
 import { getDb, ObjectId } from '../db/index.js';
 import logger from '../utils/logger.js';
+import { notifyDownload } from './notify.js';
 
 /**
  * Best-effort usage event log. Never throws — usage logging must not break a download.
@@ -55,6 +56,9 @@ export async function recordDownload(job, status) {
       created_at: new Date(job.createdAt || Date.now()),
       completed_at: new Date(job.completedAt || Date.now()),
     });
+
+    // In-app notification for the user's dashboard bell (best-effort, never throws).
+    notifyDownload(job, status).catch(() => {});
   } catch (err) {
     logger.debug({ err: err.message, jobId: job.id }, 'download history write failed (ignored)');
   }

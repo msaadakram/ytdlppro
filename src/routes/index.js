@@ -7,6 +7,7 @@ import authRoutes from '../modules/auth/auth.routes.js';
 import userRoutes from '../modules/user/user.routes.js';
 import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
 import apiKeysRoutes from '../modules/apikeys/apikeys.routes.js';
+import notificationsRoutes from '../modules/notifications/notifications.routes.js';
 import billingRoutes from '../modules/billing/billing.routes.js';
 import youtubeRoutes from '../modules/youtube/youtube.routes.js';
 import tiktokRoutes from '../modules/tiktok/tiktok.routes.js';
@@ -39,6 +40,7 @@ router.use('/user', userRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/api-keys', apiKeysRoutes);
 router.use('/billing', billingRoutes);
+router.use('/notifications', notificationsRoutes);
 
 // ─── Optional auth middleware: attaches req.user when a valid token/key is ───
 // present, sets req.user = null otherwise. Does NOT block anonymous requests.

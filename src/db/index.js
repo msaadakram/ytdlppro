@@ -28,6 +28,7 @@ export async function connectDb() {
   await db.collection('downloads').createIndex({ user_id: 1, created_at: -1 });
   await db.collection('invoices').createIndex({ user_id: 1, created_at: -1 });
   await db.collection('usage_events').createIndex({ user_id: 1, created_at: -1 });
+  await db.collection('notifications').createIndex({ user_id: 1, created_at: -1 });
 
   logger.info({ uri: URI, db: DB_NAME }, 'mongodb connected');
   return db;
