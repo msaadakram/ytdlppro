@@ -9,6 +9,7 @@ import router, { downloadRouter } from './routes/index.js';
 import { errorHandler, notFound } from './middlewares/error.js';
 import { apiLimiter } from './middlewares/rateLimit.js';
 import { requestTimeout } from './middlewares/timeout.js';
+import { requestMetrics } from './middlewares/metrics.js';
 import { stripeWebhook } from './modules/billing/billing.controller.js';
 import { wrapAsync } from './middlewares/error.js';
 
@@ -17,6 +18,8 @@ export function createApp() {
 
   app.use(helmet());
   app.use(compression());
+  // Metrics first: captures body-parse and CORS failures too, not just routed requests
+  app.use(requestMetrics);
 
   // Stripe webhook needs the raw body BEFORE the JSON middleware.
   // This route is mounted early and matches only POST /webhooks/stripe.
@@ -63,7 +66,7 @@ export function createApp() {
   app.use(
     morgan(config.isProd ? 'combined' : 'dev', {
       stream,
-      skip: (req) => req.path === '/api/health',
+      skip: (req) => req.path === '/api/health' || req.path === '/api/status',
     })
   );
 

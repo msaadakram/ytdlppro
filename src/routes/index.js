@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { health, getCapabilities } from '../controllers/healthController.js';
+import { health, getCapabilities, getStatus } from '../controllers/healthController.js';
 import { getJobStatus, getJobResult } from '../controllers/downloadController.js';
 import { downloadFile } from '../controllers/fileController.js';
 import adminRoutes from '../modules/admin/admin.routes.js';
@@ -33,6 +33,7 @@ const router = Router();
 // Shared endpoints
 router.get('/health', health);
 router.get('/capabilities', getCapabilities);
+router.get('/status', getStatus);
 
 // ─── User-facing modules (require full auth) ───
 router.use('/auth', authRoutes);
