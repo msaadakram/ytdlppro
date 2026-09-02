@@ -16,6 +16,8 @@ export const Errors = {
   JobNotFound: (msg = 'Job not found') => new HttpError(404, 'JOB_NOT_FOUND', msg),
   Conflict: (msg = 'Conflict') => new HttpError(409, 'CONFLICT', msg),
   TooMany: (msg = 'Too many requests') => new HttpError(429, 'RATE_LIMIT', msg),
+  ServiceUnavailable: (msg = 'Service temporarily unavailable', details) =>
+    new HttpError(503, 'SERVICE_UNAVAILABLE', msg, details),
   DownloadFailed: (msg = 'Download failed', details) =>
     new HttpError(502, 'DOWNLOAD_FAILED', msg, details),
   Unauthorized: (msg = 'Unauthorized', details) =>

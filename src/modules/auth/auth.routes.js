@@ -1,17 +1,31 @@
 import { Router } from 'express';
-import { register, login, logout, getMe, changePassword, googleAuth } from './auth.controller.js';
-import { registerSchema, loginSchema, changePasswordSchema, googleAuthSchema } from './auth.validator.js';
+import {
+  register, login, logout, getMe, changePassword, googleAuth,
+  verifyEmail, resendVerification, forgotPassword, resetPassword,
+} from './auth.controller.js';
+import {
+  registerSchema, loginSchema, changePasswordSchema, googleAuthSchema,
+  verifyEmailSchema, resendVerificationSchema, forgotPasswordSchema, resetPasswordSchema,
+} from './auth.validator.js';
 import { validate } from '../../middlewares/validate.js';
 import { requireUser } from '../../middlewares/userAuth.js';
-import { infoLimiter } from '../../middlewares/rateLimit.js';
+import { infoLimiter, otpLimiter, codeVerifyLimiter } from '../../middlewares/rateLimit.js';
 
 const router = Router();
 
-router.post('/register', infoLimiter, validate(registerSchema), register);
+router.post('/register', infoLimiter, otpLimiter, validate(registerSchema), register);
 router.post('/login', infoLimiter, validate(loginSchema), login);
 router.post('/google', infoLimiter, validate(googleAuthSchema), googleAuth);
 router.post('/logout', requireUser, logout);
 router.get('/me', requireUser, getMe);
 router.post('/change-password', requireUser, validate(changePasswordSchema), changePassword);
+
+// ─── One-time code flows (email verification + password reset) ───
+// otpLimiter bounds code ISSUANCE per recipient; codeVerifyLimiter bounds code
+// GUESSING per recipient (6-digit codes are brute-forceable without it).
+router.post('/verify-email', codeVerifyLimiter, validate(verifyEmailSchema), verifyEmail);
+router.post('/resend-verification', otpLimiter, validate(resendVerificationSchema), resendVerification);
+router.post('/forgot-password', otpLimiter, validate(forgotPasswordSchema), forgotPassword);
+router.post('/reset-password', codeVerifyLimiter, validate(resetPasswordSchema), resetPassword);
 
 export default router;

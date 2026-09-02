@@ -30,6 +30,11 @@ export async function connectDb() {
   await db.collection('usage_events').createIndex({ user_id: 1, created_at: -1 });
   await db.collection('notifications').createIndex({ user_id: 1, created_at: -1 });
 
+  // One-time auth codes (email verification, password reset).
+  // The TTL index auto-deletes expired codes — no cleanup job needed.
+  await db.collection('auth_codes').createIndex({ email: 1, purpose: 1, used: 1 });
+  await db.collection('auth_codes').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+
   logger.info({ uri: URI, db: DB_NAME }, 'mongodb connected');
   return db;
 }

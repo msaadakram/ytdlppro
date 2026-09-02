@@ -98,6 +98,7 @@ export async function seedDemoUser() {
     name: 'Demo User',
     first_name: 'Demo',
     last_name: 'User',
+    email_verified: true, // demo account must be able to log in without email flow
     plan: 'pro',
     plan_expires_at: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
     stripe_customer_id: null,

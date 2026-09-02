@@ -9,6 +9,7 @@ import { cookieStore } from './core/cookieStore.js';
 import logger from './utils/logger.js';
 import { startCleanupJob, runCleanup } from './jobs/cleanup.js';
 import { downloadQueue } from './queue/index.js';
+import { checkMailHealth } from './utils/mailer.js';
 
 ensureDirs();
 ensureCookiesFile();
@@ -24,6 +25,10 @@ async function boot() {
   await seedDemoUser();
   await migrateEnvCookies();
   await cookieStore.loadFromDb();
+
+  // Non-fatal: surface mail misconfiguration in boot logs early instead of on
+  // the first signup. Never blocks startup (dev without a key still works).
+  checkMailHealth().catch(() => {});
 
   server.listen(config.port, () => {
     logger.info(

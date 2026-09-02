@@ -16,6 +16,11 @@ import { wrapAsync } from './middlewares/error.js';
 export function createApp() {
   const app = express();
 
+  // Behind Railway/Next.js proxy: trust the first proxy hop so req.ip is the
+  // real client IP. Rate limiters key on req.ip — without this every user
+  // shares the proxy's IP and hit the global limiter together.
+  app.set('trust proxy', 1);
+
   app.use(helmet());
   app.use(compression());
   // Metrics first: captures body-parse and CORS failures too, not just routed requests

@@ -68,6 +68,16 @@ export const config = {
   // https://console.cloud.google.com/apis/credentials
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+
+  // Resend — transactional email (verification codes, password reset).
+  // Without RESEND_API_KEY the API stays up but code emails are not sent and
+  // signup returns an explicit email_warning (users can still use Google login).
+  resendApiKey: process.env.RESEND_API_KEY || '',
+  emailFrom: process.env.EMAIL_FROM || 'Downforge <onboarding@resend.dev>',
+
+  // One-time auth codes (6 digits): lifetime and failed-attempt budget.
+  authCodeTtlMinutes: parseInt(process.env.AUTH_CODE_TTL_MINUTES || '15', 10),
+  authCodeAttempts: parseInt(process.env.AUTH_CODE_ATTEMPTS || '5', 10),
 };
 
 export const ROOT_DIR = ROOT;

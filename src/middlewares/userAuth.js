@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getDb } from '../db/index.js';
-import { Errors } from '../utils/HttpError.js';
+import { Errors, HttpError } from '../utils/HttpError.js';
 
 /** Hash an API key for storage/lookup using sha256 (plaintext is shown only once). */
 export function hashApiKey(key) {
@@ -96,6 +96,13 @@ export async function requireUser(req, _res, next) {
 
     if (!user) {
       return next(Errors.Unauthorized('Invalid or expired session'));
+    }
+
+    // Defense in depth: a token belonging to an unverified account must not
+    // access protected routes (register no longer issues sessions for them,
+    // but stale/legacy tokens may exist).
+    if (user.email_verified === false) {
+      return next(new HttpError(401, 'EMAIL_NOT_VERIFIED', 'Please verify your email address first.'));
     }
 
     req.user = publicUserShape(user);
