@@ -3,49 +3,113 @@ import { config } from '../../config/index.js';
 /**
  * Transactional email templates (verification + password reset).
  * Plain, dependency-free HTML that renders in every major mail client.
+ *
+ * Design notes:
+ * - Table-based layout with inline styles only (no <style> block — Gmail strips it).
+ * - The logo is served from the frontend at `${appBaseUrl}/email-logo.png`
+ *   (an optimized 145x72 copy of the site mark). Remote images are standard
+ *   practice for transactional email; alt text keeps it readable when blocked.
+ * - The OTP code is rendered as six individual digit boxes (modern OTP look).
+ * - Brand colors mirror the site: ink #0d1f26, logo blue #0078f0.
  */
+
+const INK = '#0d1f26';
+const MUTED = '#5b6b7c';
+const FAINT = '#8a99a8';
+const BLUE = '#0078f0';
+const BLUE_DARK = '#0053a8';
+const BLUE_SOFT = '#eef5fe';
+const BLUE_BORDER = '#cfe1f7';
+const CARD_BORDER = '#e5eaf0';
+const PAGE_BG = '#f4f6f9';
+
+function logoUrl() {
+  return `${config.appBaseUrl}/email-logo.png`;
+}
+
+/** Header: site mark + wordmark. */
+function brandHeader() {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px 0;">
+            <tr>
+              <td style="vertical-align:middle;padding:0 10px 0 0;">
+                <img src="${logoUrl()}" width="40" height="20" alt="Downforge logo" style="display:block;width:40px;height:20px;border:0;outline:none;text-decoration:none;" />
+              </td>
+              <td style="vertical-align:middle;">
+                <span style="font-size:17px;font-weight:800;color:${INK};letter-spacing:-0.2px;">Downforge</span>
+              </td>
+            </tr>
+          </table>`;
+}
+
+/** One-time code as six bordered digit boxes. */
+function codeBoxes(code) {
+  const digits = String(code).split('').slice(0, 6);
+  const cells = digits
+    .map(
+      (d) => `<td align="center" style="background-color:${BLUE_SOFT};border:1px solid ${BLUE_BORDER};border-radius:12px;padding:16px 0;margin:0;">
+                  <span style="font-family:'SF Mono',Consolas,Menlo,'Courier New',monospace;font-size:26px;line-height:1;font-weight:700;color:${INK};letter-spacing:1px;">${d}</span>
+                </td>`
+    )
+    .join('\n                ');
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:26px auto 10px auto;border-collapse:separate;border-spacing:7px 0;">
+            <tr>
+                ${cells}
+            </tr>
+          </table>`;
+}
+
+/** Primary CTA button (bulletproof: bgcolor + gradient fallback). */
+function ctaButton(label, url) {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:22px auto 0 auto;">
+            <tr>
+              <td align="center" bgcolor="${BLUE}" style="background-color:${BLUE};background-image:linear-gradient(180deg,#1f8dff 0%,${BLUE_DARK} 100%);border-radius:12px;">
+                <a href="${url}" style="display:inline-block;padding:14px 34px;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:12px;">${label}</a>
+              </td>
+            </tr>
+          </table>`;
+}
 
 function layout({ title, intro, code, ctaLabel, ctaUrl, expiryMinutes, firstName }) {
   const name = firstName ? `Hi ${firstName},` : 'Hi there,';
   return `<!doctype html>
-<html>
-  <body style="margin:0;padding:0;background:#f4f6f8;font-family:Arial,Helvetica,sans-serif;color:#1d2733;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;padding:32px 12px;">
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light only" />
+    <title>${title} — Downforge</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:${PAGE_BG};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:${INK};">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${PAGE_BG};padding:36px 12px;">
       <tr>
         <td align="center">
-          <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;">
+          <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;">
             <tr>
               <td style="padding:0 0 20px 0;">
-                <span style="font-size:20px;font-weight:bold;color:#1d2733;">⬇ Downforge</span>
+                ${brandHeader()}
               </td>
             </tr>
             <tr>
-              <td style="background:#ffffff;border-radius:16px;padding:36px 32px;border:1px solid #e5eaf0;">
-                <h1 style="margin:0 0 16px 0;font-size:20px;font-weight:bold;">${title}</h1>
-                <p style="margin:0 0 12px 0;font-size:15px;line-height:1.6;">${name}</p>
-                <p style="margin:0 0 24px 0;font-size:15px;line-height:1.6;">${intro}</p>
-                <div style="background:#f4f6f8;border:1px solid #e5eaf0;border-radius:12px;padding:20px;text-align:center;margin:0 0 24px 0;">
-                  <div style="font-size:32px;font-weight:bold;letter-spacing:10px;color:#1d2733;font-family:Consolas,Menlo,monospace;">${code}</div>
-                </div>
-                <p style="margin:0 0 24px 0;font-size:13px;line-height:1.6;color:#5b6b7c;">
-                  This code expires in ${expiryMinutes} minutes. If you didn't request it, you can safely ignore this email.
+              <td style="background-color:#ffffff;background-image:linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);border:1px solid ${CARD_BORDER};border-radius:20px;padding:34px 34px 30px 34px;box-shadow:0 14px 38px -18px rgba(13,31,38,0.18);">
+                <h1 style="margin:0 0 14px 0;font-size:21px;line-height:1.3;font-weight:800;color:${INK};letter-spacing:-0.3px;">${title}</h1>
+                <p style="margin:0 0 10px 0;font-size:15px;line-height:1.6;color:${INK};">${name}</p>
+                <p style="margin:0 0 6px 0;font-size:15px;line-height:1.6;color:${MUTED};">${intro}</p>
+                ${codeBoxes(code)}
+                <p style="margin:0 0 22px 0;text-align:center;font-size:12.5px;line-height:1.6;color:${FAINT};">
+                  This code expires in <strong style="color:${MUTED};font-weight:600;">${expiryMinutes} minutes</strong>. Enter it in the app, or tap the button below.
                 </p>
-                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px 0;">
-                  <tr>
-                    <td style="background:#111827;border-radius:10px;">
-                      <a href="${ctaUrl}" style="display:inline-block;padding:13px 28px;font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;">${ctaLabel}</a>
-                    </td>
-                  </tr>
-                </table>
-                <p style="margin:0;font-size:13px;line-height:1.6;color:#8a99a8;">
-                  Or copy the code above and paste it into the app.
+                ${ctaButton(ctaLabel, ctaUrl)}
+                <p style="margin:18px 0 0 0;text-align:center;font-size:12.5px;line-height:1.6;color:${FAINT};">
+                  If you didn't request this, you can safely ignore this email.
                 </p>
               </td>
             </tr>
             <tr>
-              <td style="padding:18px 0 0 0;text-align:center;">
-                <p style="margin:0;font-size:12px;color:#8a99a8;">
-                  Downforge — fast video downloader.<br/>
+              <td style="padding:22px 8px 0 8px;text-align:center;">
+                <p style="margin:0 0 6px 0;font-size:12px;line-height:1.6;color:${FAINT};">
+                  <strong style="color:${MUTED};font-weight:700;">Downforge</strong> — fast video downloader.
+                </p>
+                <p style="margin:0;font-size:11.5px;line-height:1.6;color:${FAINT};">
                   You're receiving this because this email address is linked to your Downforge account.
                 </p>
               </td>
