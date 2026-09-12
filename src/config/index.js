@@ -82,6 +82,8 @@ export const config = {
   // signup returns an explicit email_warning (users can still use Google login).
   resendApiKey: process.env.RESEND_API_KEY || '',
   emailFrom: process.env.EMAIL_FROM || 'Downforge <onboarding@resend.dev>',
+  // Where new-contact notifications go (best-effort; empty = skip email).
+  adminEmail: process.env.ADMIN_EMAIL || '',
 
   // One-time auth codes (6 digits): lifetime and failed-attempt budget.
   authCodeTtlMinutes: parseInt(process.env.AUTH_CODE_TTL_MINUTES || '15', 10),

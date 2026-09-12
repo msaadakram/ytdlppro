@@ -40,6 +40,12 @@ export async function connectDb() {
   await db.collection('btc_invoices').createIndex({ status: 1, expires_at: 1 });
   await db.collection('btc_invoices').createIndex({ txid: 1 }, { sparse: true });
 
+  // Contact messages + newsletter subscribers.
+  await db.collection('contact_messages').createIndex({ created_at: -1 });
+  await db.collection('contact_messages').createIndex({ read: 1, created_at: -1 });
+  await db.collection('contact_messages').createIndex({ fingerprint: 1 });
+  await db.collection('newsletter_subscribers').createIndex({ email: 1 }, { unique: true });
+
   logger.info({ uri: URI, db: DB_NAME }, 'mongodb connected');
   return db;
 }

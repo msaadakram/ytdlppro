@@ -26,6 +26,7 @@ import pinterestRoutes from '../modules/pinterest/pinterest.routes.js';
 import niconicoRoutes from '../modules/niconico/niconico.routes.js';
 import universalRoutes from '../modules/universal/universal.routes.js';
 import transcriptionRoutes from '../modules/transcription/transcription.routes.js';
+import { contactRouter, newsletterRouter } from '../modules/contact/contact.routes.js';
 import { optionalAuth } from '../middlewares/userAuth.js';
 
 const router = Router();
@@ -34,6 +35,10 @@ const router = Router();
 router.get('/health', health);
 router.get('/capabilities', getCapabilities);
 router.get('/status', getStatus);
+
+// Public contact form + newsletter (have their own rate limits + honeypot)
+router.use('/contact', contactRouter);
+router.use('/newsletter', newsletterRouter);
 
 // ─── User-facing modules (require full auth) ───
 router.use('/auth', authRoutes);

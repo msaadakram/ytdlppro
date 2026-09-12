@@ -25,3 +25,7 @@ export const cookieSchema = z.object({
 export const mailTestSchema = z.object({
   to: z.string().trim().email('A valid recipient email is required'),
 });
+
+export const repliedSchema = z.object({
+  replied: z.boolean(),
+});
