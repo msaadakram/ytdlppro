@@ -33,8 +33,15 @@ export function createApp() {
     wrapAsync(stripeWebhook),
   );
 
-  // Use express.text to intercept the raw JSON string and auto-fix shell-escaped URLs
-  app.use(express.text({ type: 'application/json', limit: '256kb' }));
+  // Use express.text to intercept the raw JSON string and auto-fix shell-escaped URLs.
+  // The matcher covers `application/json` with any parameters (e.g.
+  // `; charset=utf-8`), which strict HTTP clients send and the plain string
+  // form would miss (those bodies would otherwise parse as {} and fail
+  // validation with a confusing 422).
+  app.use(express.text({
+    type: (req) => (req.headers['content-type'] || '').includes('application/json'),
+    limit: '256kb',
+  }));
   app.use((req, res, next) => {
     if (typeof req.body === 'string') {
       if (!req.body.trim()) {

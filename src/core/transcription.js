@@ -369,22 +369,46 @@ async function translateSegmentsWithGroq(segments, language) {
     return segments;
 }
 
+/** HH:MM:SS,mmm timestamp for SRT blocks. */
+function srtTime(sec) {
+    const ms = Math.max(0, Math.round(Number(sec) * 1000));
+    const h = String(Math.floor(ms / 3600000)).padStart(2, '0');
+    const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0');
+    const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, '0');
+    return `${h}:${m}:${s},${String(ms % 1000).padStart(3, '0')}`;
+}
+
+function toSrt(segments) {
+    return segments
+        .map((sg, i) => `${i + 1}\n${srtTime(sg.start)} --> ${srtTime(sg.end)}\n${sg.text}\n`)
+        .join('\n');
+}
+
 /**
  * Save transcript text and structured JSON to the downloads directory.
- * Returns { txtPath, jsonPath, txtFilename, jsonFilename }.
+ * Honors job.format: 'srt' renders an .srt subtitle file (falling back to
+ * .txt when no timed segments exist); anything else saves plain text.
+ * Returns { txtPath, jsonPath, txtFilename, jsonFilename } (txt* point at
+ * the .srt file when rendered, so existing download wiring just works).
  */
 async function saveTranscript(job, text, segments) {
     const safeTitle = sanitizeFilename(job.title || 'transcript').slice(0, 80) || 'transcript';
     const jobIdShort = job.id.slice(0, 8);
 
-    const txtFilename = `${safeTitle}_${jobIdShort}.txt`;
+    const wantSrt = (job.format || 'txt') === 'srt';
+    const useSrt = wantSrt && Array.isArray(segments) && segments.length > 0;
+    if (wantSrt && !useSrt) {
+        logger.warn({ jobId: job.id }, 'srt requested but no timed segments — falling back to txt');
+    }
+    const ext = useSrt ? 'srt' : 'txt';
+    const txtFilename = `${safeTitle}_${jobIdShort}.${ext}`;
     const jsonFilename = `${safeTitle}_${jobIdShort}.json`;
 
     const txtPath = path.join(config.downloadDir, txtFilename);
     const jsonPath = path.join(config.downloadDir, jsonFilename);
 
-    // Save plain text transcript
-    await fsp.writeFile(txtPath, text, 'utf8');
+    // Save transcript (SRT subtitles or plain text)
+    await fsp.writeFile(txtPath, useSrt ? toSrt(segments) : text, 'utf8');
 
     // Save structured JSON with segments
     const jsonContent = JSON.stringify(
