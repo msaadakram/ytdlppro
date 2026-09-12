@@ -35,7 +35,7 @@ function defaultNotifications() {
 async function sendAuthCode(db, user, purpose) {
   const code = await issueCode(db, { email: user.email, purpose });
   const tpl = purpose === PURPOSES.RESET_PASSWORD
-    ? resetEmail({ firstName: user.first_name, code, expiryMinutes: config.authCodeTtlMinutes })
+    ? resetEmail({ email: user.email, firstName: user.first_name, code, expiryMinutes: config.authCodeTtlMinutes })
     : verificationEmail({ email: user.email, firstName: user.first_name, code, expiryMinutes: config.authCodeTtlMinutes });
   const sent = await sendMail({ to: user.email, subject: tpl.subject, html: tpl.html, text: tpl.text });
   if (!sent.delivered) {
