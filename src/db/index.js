@@ -40,10 +40,18 @@ export async function connectDb() {
   await db.collection('btc_invoices').createIndex({ status: 1, expires_at: 1 });
   await db.collection('btc_invoices').createIndex({ txid: 1 }, { sparse: true });
   // One live pending invoice per user — backs the double-submit race guard.
-  await db.collection('btc_invoices').createIndex(
-    { user_id: 1, status: 1 },
-    { unique: true, partialFilterExpression: { status: 'pending' } },
-  );
+  // Self-healing: pre-fix double-submits may have left duplicate pendings,
+  // which would make a unique index throw and crash the boot loop. Dedupe
+  // first (keep newest, cancel the rest), and never let this index kill boot.
+  await dedupePendingInvoices(db);
+  try {
+    await db.collection('btc_invoices').createIndex(
+      { user_id: 1, status: 1 },
+      { unique: true, partialFilterExpression: { status: 'pending' } },
+    );
+  } catch (err) {
+    logger.error({ err: err.message }, 'btc: pending-unique index failed — double-submits possible until resolved');
+  }
 
   // Contact messages + newsletter subscribers.
   await db.collection('contact_messages').createIndex({ created_at: -1 });
@@ -60,6 +68,29 @@ export async function connectDb() {
 
   logger.info({ uri: URI, db: DB_NAME }, 'mongodb connected');
   return db;
+}
+
+async function dedupePendingInvoices(db) {
+  try {
+    const groups = await db.collection('btc_invoices').aggregate([
+      { $match: { status: 'pending' } },
+      { $sort: { created_at: -1 } },
+      { $group: { _id: '$user_id', ids: { $push: '$_id' } } },
+      { $match: { 'ids.1': { $exists: true } } },
+    ]).toArray();
+    for (const g of groups) {
+      const [, ...extra] = g.ids; // keep newest
+      if (extra.length) {
+        await db.collection('btc_invoices').updateMany(
+          { _id: { $in: extra } },
+          { $set: { status: 'cancelled' } },
+        );
+      }
+    }
+    if (groups.length) logger.info({ users: groups.length }, 'btc: deduped parallel pending invoices');
+  } catch (err) {
+    logger.warn({ err: err.message }, 'btc: pending dedupe failed');
+  }
 }
 
 export function getDb() {
