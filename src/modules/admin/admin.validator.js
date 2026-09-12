@@ -21,3 +21,7 @@ export const cookieSchema = z.object({
   cookie_data: z.string().min(1, 'Cookie data is required'),
   notes: z.string().optional(),
 });
+
+export const mailTestSchema = z.object({
+  to: z.string().trim().email('A valid recipient email is required'),
+});

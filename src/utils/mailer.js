@@ -92,9 +92,10 @@ export async function sendMail({ to, subject, html, text }) {
       });
       if (res.ok) {
         const body = await res.json().catch(() => ({}));
-        if (attempt > 1) logger.info({ to, subject, attempt }, 'resend: email accepted after retry');
-        else logger.info({ to, subject, id: body?.id }, 'resend: email accepted');
-        return { delivered: true };
+        const id = body?.id || null;
+        if (attempt > 1) logger.info({ to, subject, attempt, id }, 'resend: email accepted after retry');
+        else logger.info({ to, subject, id }, 'resend: email accepted');
+        return { delivered: true, id };
       }
       const body = await res.json().catch(() => ({}));
       const detail = body?.message || body?.name || `HTTP ${res.status}`;
