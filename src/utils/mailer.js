@@ -4,6 +4,26 @@ import logger from './logger.js';
 const RESEND_API = 'https://api.resend.com/emails';
 const TEST_SENDER_DOMAIN = 'resend.dev';
 
+// Retry policy for transient mail failures (Resend 429 rate limits, 5xx,
+// network hiccups). Permanent 4xx (bad key, test sender, unverified domain)
+// fail immediately — retrying those can never succeed.
+const SEND_MAX_ATTEMPTS = 3;
+const SEND_BASE_DELAY_MS = 800;
+const SEND_MAX_DELAY_MS = 10_000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Backoff for attempt N (1-based), honoring Resend's Retry-After header. */
+function retryDelayMs(res, attempt) {
+  const header = res?.headers?.get?.('retry-after');
+  const secs = header ? Number.parseInt(header, 10) : NaN;
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(secs * 1000, 30_000);
+  const backoff = SEND_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250);
+  return Math.min(backoff, SEND_MAX_DELAY_MS);
+}
+
 /** Whether a Resend API key is configured. */
 export function isMailConfigured() {
   return Boolean(config.resendApiKey);
@@ -51,43 +71,69 @@ export async function sendMail({ to, subject, html, text }) {
   if (!isMailConfigured()) {
     return { delivered: false, error: 'Mail provider not configured (RESEND_API_KEY missing)' };
   }
-  try {
-    const res = await fetch(RESEND_API, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: config.emailFrom,
-        to,
-        subject,
-        ...(html ? { html } : {}),
-        ...(text ? { text } : {}),
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
+  const payload = JSON.stringify({
+    from: config.emailFrom,
+    to,
+    subject,
+    ...(html ? { html } : {}),
+    ...(text ? { text } : {}),
+  });
+  let lastError = 'unknown error';
+  for (let attempt = 1; attempt <= SEND_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await fetch(RESEND_API, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: payload,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (attempt > 1) logger.info({ to, subject, attempt }, 'resend: email accepted after retry');
+        else logger.info({ to, subject, id: body?.id }, 'resend: email accepted');
+        return { delivered: true };
+      }
+      const body = await res.json().catch(() => ({}));
       const detail = body?.message || body?.name || `HTTP ${res.status}`;
-      // The shared test sender only reaches the Resend account owner's own
-      // inbox — this is the #1 reason "signup email never arrives" in prod.
+      lastError = detail;
+      // Permanent rejection — the shared test sender only reaches the Resend
+      // account owner's own inbox; unverified domains are refused outright.
+      // Retrying can never succeed, so fail fast with a remediation hint.
       if (res.status === 403 && /testing|own email|domain/i.test(detail)) {
         logger.error(
           { status: res.status, detail, to, from: config.emailFrom },
           'resend: rejected — test sender or unverified domain. Verify a domain at resend.com/domains and set EMAIL_FROM to it (e.g. Downforge <noreply@yourdomain.com>)',
         );
-      } else {
-        logger.error({ status: res.status, detail, to, subject }, 'resend: email rejected');
+        return { delivered: false, error: detail };
       }
+      // Transient (429 rate limit, 5xx) — back off and retry while attempts
+      // remain. This self-heals the "could not send, try again" flakiness
+      // users see during Resend throttling or network blips.
+      if ((res.status === 429 || (res.status >= 500 && res.status <= 599)) && attempt < SEND_MAX_ATTEMPTS) {
+        const waitMs = retryDelayMs(res, attempt);
+        logger.warn({ status: res.status, detail, to, attempt, waitMs }, 'resend: transient failure, retrying');
+        await sleep(waitMs);
+        continue;
+      }
+      logger.error({ status: res.status, detail, to, subject }, 'resend: email rejected');
       return { delivered: false, error: detail };
+    } catch (err) {
+      // Network error / timeout / abort — retry while attempts remain.
+      lastError = err.message;
+      if (attempt < SEND_MAX_ATTEMPTS) {
+        const waitMs = retryDelayMs(null, attempt);
+        logger.warn({ err: err.message, to, attempt, waitMs }, 'resend: request failed, retrying');
+        await sleep(waitMs);
+        continue;
+      }
+      logger.error({ err: err.message, to, subject }, 'resend: email request failed');
+      return { delivered: false, error: lastError };
     }
-    logger.info({ to, subject, id: body?.id }, 'resend: email accepted');
-    return { delivered: true };
-  } catch (err) {
-    logger.error({ err: err.message, to, subject }, 'resend: email request failed');
-    return { delivered: false, error: err.message };
   }
+  return { delivered: false, error: lastError };
 }
 
 /**
