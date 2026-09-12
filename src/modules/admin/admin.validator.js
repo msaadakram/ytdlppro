@@ -29,3 +29,15 @@ export const mailTestSchema = z.object({
 export const repliedSchema = z.object({
   replied: z.boolean(),
 });
+
+export const adminUserPatchSchema = z.object({
+  plan: z.enum(['free', 'starter', 'pro']).optional(),
+  email_verified: z.boolean().optional(),
+  disabled: z.boolean().optional(),
+});
+
+export const broadcastSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required').max(120),
+  body: z.string().trim().min(1, 'Body is required').max(500),
+  audience: z.enum(['all', 'free', 'starter', 'pro']).optional().default('all'),
+});

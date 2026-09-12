@@ -30,6 +30,10 @@ async function boot() {
   // the first signup. Never blocks startup (dev without a key still works).
   checkMailHealth().catch(() => {});
 
+  if (config.isProd && config.allowedOrigins.length === 0) {
+    logger.error('ALLOWED_ORIGINS is empty in production — the API accepts cross-origin requests from any site. Set ALLOWED_ORIGINS to your frontend origin(s).');
+  }
+
   server.listen(config.port, () => {
     logger.info(
       { port: config.port, env: config.env, concurrency: config.maxConcurrentDownloads },

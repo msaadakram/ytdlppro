@@ -32,7 +32,7 @@ function defaultNotifications() {
  * Throws ServiceUnavailable (503) when the mail provider rejects the send so
  * the client can tell the user to retry — a failed send must never be silent.
  */
-async function sendAuthCode(db, user, purpose) {
+export async function sendAuthCode(db, user, purpose) {
   const code = await issueCode(db, { email: user.email, purpose });
   const tpl = purpose === PURPOSES.RESET_PASSWORD
     ? resetEmail({ email: user.email, firstName: user.first_name, code, expiryMinutes: config.authCodeTtlMinutes })
@@ -164,6 +164,9 @@ export const login = wrapAsync(async (req, res) => {
   }
   if (!verifyPassword(password, user.password_hash)) {
     throw Errors.Unauthorized('Invalid email or password');
+  }
+  if (user.disabled === true) {
+    throw new HttpError(403, 'ACCOUNT_DISABLED', 'This account has been disabled. Contact support.');
   }
 
   // Unverified accounts cannot get a session. Best effort: (re)issue and send
@@ -339,6 +342,10 @@ export const googleAuth = wrapAsync(async (req, res) => {
     });
     user = await db.collection('users').findOne({ _id: insert.insertedId });
     logger.info({ email: normalizedEmail, googleId: sub }, 'google user created');
+  }
+
+  if (user.disabled === true) {
+    throw new HttpError(403, 'ACCOUNT_DISABLED', 'This account has been disabled. Contact support.');
   }
 
   const { token, expiresAt } = await issueSession(db, user);

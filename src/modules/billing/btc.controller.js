@@ -11,7 +11,7 @@ import {
   invoiceUsd,
 } from './btc.js';
 
-function publicBtcInvoice(inv) {
+export function publicBtcInvoice(inv) {
   return {
     id: inv._id.toString(),
     number: inv.number,

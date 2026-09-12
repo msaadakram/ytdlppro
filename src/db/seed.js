@@ -21,14 +21,22 @@ export async function seedAdmin() {
   const existing = await db.collection('admins').findOne({}, { projection: { _id: 1 } });
   if (existing) return;
 
-  const hash = hashPassword('admin123');
+  // Production override: seed the first admin from env instead of defaults.
+  const email = (process.env.ADMIN_EMAIL || 'admin@downforge.me').toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || 'admin123';
+  const usingDefaults = !process.env.ADMIN_PASSWORD;
+
+  const hash = hashPassword(password);
   await db.collection('admins').insertOne({
-    email: 'admin@downforge.me',
+    email,
     password_hash: hash,
     name: 'Admin',
     created_at: new Date(),
   });
-  logger.info('default admin seeded: admin@downforge.me / admin123');
+  logger.info({ email }, 'initial admin seeded');
+  if (usingDefaults) {
+    logger.warn('ADMIN_PASSWORD is not set — the default admin password is active. Set ADMIN_EMAIL/ADMIN_PASSWORD and change it immediately after first login.');
+  }
 }
 
 export async function migrateEnvCookies() {

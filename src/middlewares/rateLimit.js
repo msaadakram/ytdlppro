@@ -60,6 +60,38 @@ export const otpLimiter = rateLimit({
 });
 
 /**
+ * Code-issuance IP backstop (register / resend-verification / forgot-password).
+ * The email-keyed otpLimiter above is bypassed by rotating recipient addresses
+ * (mailbox bombing via our Resend account). This bounds total issuance per IP.
+ */
+export const otpIpLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMIT', message: 'Too many code requests from this network. Please wait a few minutes and try again.' },
+  },
+});
+
+/**
+ * Admin login limiter — password guessing against /api/admin/login.
+ * Tight on purpose: admins log in rarely; 15 tries/10min per IP blunts
+ * brute force without locking out legitimate use.
+ */
+export const adminLoginLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMIT', message: 'Too many login attempts. Please wait a few minutes and try again.' },
+  },
+});
+
+/**
  * Code-verification limiter (verify-email / reset-password).
  * 6-digit codes have a 10^6 space — without this, an attacker can brute-force
  * a code in minutes. 10 attempts/10min per recipient keeps legitimate retries

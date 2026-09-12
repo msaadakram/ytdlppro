@@ -105,6 +105,12 @@ export async function requireUser(req, _res, next) {
       return next(new HttpError(401, 'EMAIL_NOT_VERIFIED', 'Please verify your email address first.'));
     }
 
+    // Banned/deleted-by-admin accounts lose API access immediately, even with
+    // a still-valid token (disabling also wipes their sessions).
+    if (user.disabled === true) {
+      return next(new HttpError(403, 'ACCOUNT_DISABLED', 'This account has been disabled. Contact support.'));
+    }
+
     req.user = publicUserShape(user);
     req.authMethod = token.startsWith(API_KEY_PREFIX) ? 'api_key' : 'session';
     next();
@@ -131,6 +137,8 @@ export async function optionalAuth(req, _res, next) {
     } else {
       user = await resolveUserSession(db, token);
     }
+    // Disabled accounts degrade to anonymous (no attribution, no quota bypass).
+    if (user?.disabled === true) user = null;
     req.user = user ? publicUserShape(user) : null;
     req.authMethod = user ? (token.startsWith(API_KEY_PREFIX) ? 'api_key' : 'session') : 'anonymous';
     next();

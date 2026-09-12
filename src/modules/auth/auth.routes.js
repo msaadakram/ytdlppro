@@ -9,11 +9,11 @@ import {
 } from './auth.validator.js';
 import { validate } from '../../middlewares/validate.js';
 import { requireUser } from '../../middlewares/userAuth.js';
-import { infoLimiter, otpLimiter, codeVerifyLimiter } from '../../middlewares/rateLimit.js';
+import { infoLimiter, otpLimiter, otpIpLimiter, codeVerifyLimiter } from '../../middlewares/rateLimit.js';
 
 const router = Router();
 
-router.post('/register', infoLimiter, otpLimiter, validate(registerSchema), register);
+router.post('/register', infoLimiter, otpLimiter, otpIpLimiter, validate(registerSchema), register);
 router.post('/login', infoLimiter, validate(loginSchema), login);
 router.post('/google', infoLimiter, validate(googleAuthSchema), googleAuth);
 router.post('/logout', requireUser, logout);
@@ -24,8 +24,8 @@ router.post('/change-password', requireUser, validate(changePasswordSchema), cha
 // otpLimiter bounds code ISSUANCE per recipient; codeVerifyLimiter bounds code
 // GUESSING per recipient (6-digit codes are brute-forceable without it).
 router.post('/verify-email', codeVerifyLimiter, validate(verifyEmailSchema), verifyEmail);
-router.post('/resend-verification', otpLimiter, validate(resendVerificationSchema), resendVerification);
-router.post('/forgot-password', otpLimiter, validate(forgotPasswordSchema), forgotPassword);
+router.post('/resend-verification', otpLimiter, otpIpLimiter, validate(resendVerificationSchema), resendVerification);
+router.post('/forgot-password', otpLimiter, otpIpLimiter, validate(forgotPasswordSchema), forgotPassword);
 router.post('/reset-password', codeVerifyLimiter, validate(resetPasswordSchema), resetPassword);
 
 export default router;

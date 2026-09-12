@@ -4,21 +4,30 @@ import { listCookies, getCookie, upsertCookie, deleteCookie, testCookie } from '
 import { testMail } from './mail.controller.js';
 import { adminListBtcInvoices, adminConfirmBtcInvoice } from '../billing/btc.controller.js';
 import {
+  adminListUsers,
+  adminGetUser,
+  adminUpdateUser,
+  adminDeleteUser,
+  adminResetPassword,
+} from './users.controller.js';
+import { adminBroadcast, adminListBroadcasts } from './notices.controller.js';
+import { adminOverview } from './stats.controller.js';
+import {
   listContactMessages,
   getContactMessage,
   markContactReplied,
   deleteContactMessage,
   listNewsletterSubscribers,
 } from '../contact/contact.controller.js';
-import { loginSchema, changePasswordSchema, cookieSchema, mailTestSchema, repliedSchema } from './admin.validator.js';
+import { loginSchema, changePasswordSchema, cookieSchema, mailTestSchema, repliedSchema, adminUserPatchSchema, broadcastSchema } from './admin.validator.js';
 import { validate } from '../../middlewares/validate.js';
 import { requireAuth } from '../../middlewares/auth.js';
-import { infoLimiter } from '../../middlewares/rateLimit.js';
+import { infoLimiter, adminLoginLimiter } from '../../middlewares/rateLimit.js';
 
 const router = Router();
 
 // Auth
-router.post('/login', infoLimiter, validate(loginSchema), login);
+router.post('/login', adminLoginLimiter, validate(loginSchema), login);
 router.post('/logout', requireAuth, logout);
 router.get('/me', requireAuth, getMe);
 router.post('/change-password', requireAuth, validate(changePasswordSchema), changePassword);
@@ -29,6 +38,20 @@ router.post('/mail/test', requireAuth, infoLimiter, validate(mailTestSchema), te
 // BTC invoices (disputes, underpayments, manual approval)
 router.get('/btc/invoices', requireAuth, adminListBtcInvoices);
 router.post('/btc/invoices/:id/confirm', requireAuth, infoLimiter, adminConfirmBtcInvoice);
+
+// Overview dashboard
+router.get('/overview', requireAuth, adminOverview);
+
+// Users
+router.get('/users', requireAuth, adminListUsers);
+router.get('/users/:id', requireAuth, adminGetUser);
+router.post('/users/:id', requireAuth, validate(adminUserPatchSchema), adminUpdateUser);
+router.delete('/users/:id', requireAuth, adminDeleteUser);
+router.post('/users/:id/reset-password', requireAuth, infoLimiter, adminResetPassword);
+
+// Broadcast notices to users
+router.post('/notifications/broadcast', requireAuth, infoLimiter, validate(broadcastSchema), adminBroadcast);
+router.get('/notifications/broadcasts', requireAuth, adminListBroadcasts);
 
 // Contact inbox + newsletter subscribers
 router.get('/contact/messages', requireAuth, listContactMessages);

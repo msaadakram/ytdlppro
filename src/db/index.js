@@ -46,6 +46,13 @@ export async function connectDb() {
   await db.collection('contact_messages').createIndex({ fingerprint: 1 });
   await db.collection('newsletter_subscribers').createIndex({ email: 1 }, { unique: true });
 
+  // Admin sessions expire (24h tokens) — no manual cleanup needed.
+  await db.collection('sessions').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+
+  // Admin audit trail + broadcasts.
+  await db.collection('admin_actions').createIndex({ created_at: -1 });
+  await db.collection('broadcasts').createIndex({ created_at: -1 });
+
   logger.info({ uri: URI, db: DB_NAME }, 'mongodb connected');
   return db;
 }
