@@ -137,8 +137,11 @@ export async function optionalAuth(req, _res, next) {
     } else {
       user = await resolveUserSession(db, token);
     }
-    // Disabled accounts degrade to anonymous (no attribution, no quota bypass).
-    if (user?.disabled === true) user = null;
+    // Disabled accounts are rejected outright — degrading them to anonymous
+    // would let a ban be bypassed via the IP limiters on platform routes.
+    if (user?.disabled === true) {
+      return next(new HttpError(403, 'ACCOUNT_DISABLED', 'This account has been disabled. Contact support.'));
+    }
     req.user = user ? publicUserShape(user) : null;
     req.authMethod = user ? (token.startsWith(API_KEY_PREFIX) ? 'api_key' : 'session') : 'anonymous';
     next();

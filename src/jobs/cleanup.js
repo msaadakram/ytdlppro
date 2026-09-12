@@ -69,6 +69,16 @@ export async function runCleanup() {
     /* DB not ready — file cleanup below still runs */
   }
 
+  // Contact inbox retention: prune messages older than 180 days so the
+  // public endpoint can't grow the collection without bound.
+  try {
+    const cutoff = new Date(Date.now() - 180 * 864e5);
+    const pruned = await getDb().collection('contact_messages').deleteMany({ created_at: { $lt: cutoff } });
+    if (pruned.deletedCount) logger.info({ pruned: pruned.deletedCount }, 'contact: old messages pruned');
+  } catch {
+    /* ignore */
+  }
+
   const tempRemoved = await cleanDir(config.tempDir, ttl);
   const dlRemoved = await cleanDir(config.downloadDir, ttl * 2);
 

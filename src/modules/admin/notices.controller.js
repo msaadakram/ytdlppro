@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
-import { getDb } from '../../db/index.js';
+import { getDb, ObjectId } from '../../db/index.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { logAdminAction } from './audit.js';
 import logger from '../../utils/logger.js';
 
-const MAX_RECIPIENTS = 5000;
+const BATCH_SIZE = 500;
+const HARD_CAP = 50000;
 
 /**
  * POST /api/admin/notifications/broadcast { title, body, audience? }
@@ -17,30 +18,53 @@ export const adminBroadcast = wrapAsync(async (req, res) => {
 
   const q = { disabled: { $ne: true } };
   if (audience !== 'all') q.plan = audience;
-  const users = await db.collection('users')
-    .find(q, { projection: { _id: 1 } })
-    .limit(MAX_RECIPIENTS)
-    .toArray();
 
+  // Batched fan-out over the audience cursor: no silent truncation, and a
+  // partial batch failure still records history with failed counts.
   const broadcastId = crypto.randomUUID();
   const now = new Date();
-  if (users.length) {
-    await db.collection('notifications').insertMany(users.map((u) => ({
-      user_id: u._id,
-      type: 'admin_broadcast',
-      title: title.trim(),
-      body: body.trim(),
-      data: { broadcast_id: broadcastId, audience },
-      read: false,
-      created_at: now,
-    })), { ordered: false });
+  let inserted = 0;
+  let failed = 0;
+  let truncated = false;
+  let lastId = null;
+  for (;;) {
+    const batch = await db.collection('users')
+      .find({ ...q, ...(lastId ? { _id: { $gt: lastId } } : {}) }, { projection: { _id: 1 } })
+      .sort({ _id: 1 })
+      .limit(BATCH_SIZE)
+      .toArray();
+    if (!batch.length) break;
+    try {
+      const r = await db.collection('notifications').insertMany(batch.map((u) => ({
+        user_id: u._id,
+        type: 'admin_broadcast',
+        title: title.trim(),
+        body: body.trim(),
+        data: { broadcast_id: broadcastId, audience },
+        read: false,
+        created_at: now,
+      })), { ordered: false });
+      inserted += r?.insertedCount ?? batch.length;
+    } catch (err) {
+      const okCount = err?.result?.insertedCount ?? 0;
+      inserted += okCount;
+      failed += batch.length - okCount;
+    }
+    lastId = batch[batch.length - 1]._id;
+    if (inserted + failed >= HARD_CAP) {
+      truncated = true;
+      break;
+    }
+    if (batch.length < BATCH_SIZE) break;
   }
   await db.collection('broadcasts').insertOne({
     broadcast_id: broadcastId,
     title: title.trim(),
     body: body.trim(),
     audience,
-    count: users.length,
+    count: inserted,
+    failed,
+    truncated,
     by: req.admin?.email || null,
     created_at: now,
   });
@@ -48,10 +72,10 @@ export const adminBroadcast = wrapAsync(async (req, res) => {
   await logAdminAction({
     admin: req.admin,
     action: 'notice.broadcast',
-    detail: { audience, count: users.length, title: title.trim() },
+    detail: { audience, count: inserted, failed, truncated, title: title.trim() },
   });
-  logger.info({ audience, count: users.length, admin: req.admin?.email }, 'admin: broadcast sent');
-  res.status(201).json({ success: true, data: { broadcast_id: broadcastId, count: users.length } });
+  logger.info({ audience, inserted, failed, admin: req.admin?.email }, 'admin: broadcast sent');
+  res.status(201).json({ success: true, data: { broadcast_id: broadcastId, count: inserted, failed, truncated } });
 });
 
 /** GET /api/admin/notifications/broadcasts — recent broadcasts. */

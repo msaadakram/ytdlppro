@@ -27,7 +27,7 @@ const MEMPOOL = 'https://mempool.space/api';
 const DUST_SATS = 1000;
 
 const rateCache = { usd: 0, at: 0, source: null };
-const scanCache = { at: 0, txs: [] };
+const scanCache = { at: 0, addr: null, txs: [] };
 const SCAN_TTL_MS = 20_000;
 
 function rateCacheMs() {
@@ -101,13 +101,16 @@ async function fetchJson(url, timeoutMs = 10000) {
 /** Confirmed + mempool txs touching our address (shared 20s throttle). */
 export async function scanAddressTxs(address) {
   const now = Date.now();
-  if (now - scanCache.at < SCAN_TTL_MS && scanCache.txs.length) return scanCache.txs;
+  if (scanCache.addr === address && now - scanCache.at < SCAN_TTL_MS && scanCache.txs.length) {
+    return scanCache.txs;
+  }
   const [confirmed, mempool] = await Promise.all([
     fetchJson(`${MEMPOOL}/address/${address}/txs`).catch(() => []),
     fetchJson(`${MEMPOOL}/address/${address}/txs/mempool`).catch(() => []),
   ]);
   const txs = [...(Array.isArray(mempool) ? mempool : []), ...(Array.isArray(confirmed) ? confirmed : [])];
   scanCache.at = now;
+  scanCache.addr = address;
   scanCache.txs = txs;
   return txs;
 }
@@ -138,7 +141,9 @@ async function confirmationsOf(tx) {
   if (!tx?.status?.confirmed) return 0;
   const tip = await tipHeight();
   const h = tx.status.block_height || 0;
-  if (!tip || !h) return 1;
+  // Unknown tip height (explorer outage) must NEVER read as confirmed —
+  // Fail closed so a 0-conf tx can't activate a plan during an outage.
+  if (!tip || !h) return 0;
   return Math.max(1, tip - h + 1);
 }
 
@@ -180,6 +185,8 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
   const doc = {
     user_id: user._id,
     number: invoiceNumber(),
+    // NOTE: a partial unique index (user_id + pending status) backs this;
+    // a duplicate-key error below means a parallel request won the race.
     plan: planId,
     period,
     usd_amount: usd,
@@ -196,7 +203,16 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
     last_checked_at: null,
     confirmed_at: null,
   };
-  await col.insertOne(doc);
+  try {
+    await col.insertOne(doc);
+  } catch (err) {
+    // Parallel double-submit: the other request's pending invoice won.
+    if (err?.code === 11000) {
+      const winner = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
+      if (winner) return winner;
+    }
+    throw err;
+  }
   logger.info({ userId: user._id.toString(), number: doc.number, sats, usd }, 'btc: invoice created');
   return doc;
 }
@@ -217,37 +233,46 @@ export async function refreshInvoice(db, inv) {
     logger.warn({ err: err.message, invoiceId: inv._id.toString() }, 'btc: chain scan failed');
   }
 
+  // Time-bounded claimed set (7d): old txs can't match new invoices anyway
+  // (time filter below), so history growth never slows the scan.
   const claimed = new Set(
-    (await col.find({ txid: { $ne: null } }).project({ txid: 1 }).toArray())
+    (await col.find({ txid: { $ne: null }, created_at: { $gte: new Date(now.getTime() - 7 * 864e5) } }).project({ txid: 1 }).toArray())
       .map((d) => d.txid)
       .filter(Boolean),
   );
   if (inv.txid) claimed.delete(inv.txid);
 
   const createdSec = Math.floor(new Date(inv.created_at).getTime() / 1000) - 120;
-  let best = null;
+  // Exact-amount match first: every invoice carries a unique fingerprint, so
+  // only the true payment confirms. Anything else (another invoice's
+  // payment, donation, overpayment) must never hijack this invoice.
+  let exact = null;
+  let partial = null;
   for (const tx of txs) {
     const txid = tx?.txid;
     if (!txid || claimed.has(txid)) continue;
     const value = outputsToAddress(tx, inv.address);
     if (value < DUST_SATS) continue;
     if (txSeenSec(tx) < createdSec) continue;
-    if (!best || value > best.value) best = { tx, value, txid };
+    if (value === inv.sats) {
+      if (!exact || txSeenSec(tx) < txSeenSec(exact.tx)) exact = { tx, value, txid };
+    } else if (!partial || value > partial.value) {
+      partial = { tx, value, txid };
+    }
   }
-
   const update = { last_checked_at: now };
-  if (best && best.value >= inv.sats) {
-    const conf = await confirmationsOf(best.tx);
-    update.txid = best.txid;
-    update.received_sats = best.value;
+  if (exact) {
+    const conf = await confirmationsOf(exact.tx);
+    update.txid = exact.txid;
+    update.received_sats = exact.value;
     update.confirmations = conf;
     if (conf >= (config.btcRequiredConfirmations || 1)) {
       return confirmInvoice(db, inv._id, update);
     }
     update.status = 'confirming';
-  } else if (best) {
-    update.txid = best.txid;
-    update.received_sats = best.value;
+  } else if (partial) {
+    update.txid = partial.txid;
+    update.received_sats = partial.value;
     update.confirmations = 0;
     update.status = 'underpaid';
   } else if (now > new Date(inv.expires_at) && inv.status === 'pending') {
@@ -268,10 +293,15 @@ export async function confirmInvoice(db, invoiceId, extra = {}) {
   if (inv.status === 'confirmed') return inv;
 
   const now = new Date();
-  await col.updateOne(
-    { _id: inv._id },
+  // Atomic guard: concurrent refreshes/admin confirms race here. Only the
+  // winner flips pending→confirmed; losers get the already-confirmed doc.
+  // (mongodb v6+ returns the document directly, or null on no match.)
+  const won = await col.findOneAndUpdate(
+    { _id: inv._id, status: { $ne: 'confirmed' } },
     { $set: { ...extra, status: 'confirmed', confirmed_at: now } },
+    { returnDocument: 'after' },
   );
+  if (!won) return col.findOne({ _id: inv._id });
 
   const user = await db.collection('users').findOne({ _id: inv.user_id });
   if (user) {

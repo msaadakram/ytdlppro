@@ -100,7 +100,15 @@ export function metered(platform, { log = true } = {}) {
         );
       }
 
-      if (log) logUsage(req.user, kind, { platform }).catch(() => {});
+      // Await the usage write so the monthly count can't overshoot by a full
+      // cache window under burst concurrency. Failures never block downloads.
+      if (log) {
+        try {
+          await logUsage(req.user, kind, { platform });
+        } catch {
+          /* usage logging is best-effort */
+        }
+      }
       return next();
     } catch (err) {
       return next(err);

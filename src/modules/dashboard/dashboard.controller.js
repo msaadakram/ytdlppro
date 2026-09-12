@@ -198,11 +198,14 @@ export const getDownloadsHistory = wrapAsync(async (req, res) => {
 
   const query = { user_id: uid };
   if (search) {
+    // Escape regex metacharacters: raw user input here allowed regex
+    // injection / ReDoS patterns (e.g. `(a+)+$`) on an authenticated route.
+    const safe = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 80);
     query.$or = [
-      { title: { $regex: search, $options: 'i' } },
-      { filename: { $regex: search, $options: 'i' } },
-      { platform: { $regex: search, $options: 'i' } },
-      { source_url: { $regex: search, $options: 'i' } },
+      { title: { $regex: safe, $options: 'i' } },
+      { filename: { $regex: safe, $options: 'i' } },
+      { platform: { $regex: safe, $options: 'i' } },
+      { source_url: { $regex: safe, $options: 'i' } },
     ];
   }
 

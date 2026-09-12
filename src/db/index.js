@@ -39,6 +39,11 @@ export async function connectDb() {
   await db.collection('btc_invoices').createIndex({ user_id: 1, created_at: -1 });
   await db.collection('btc_invoices').createIndex({ status: 1, expires_at: 1 });
   await db.collection('btc_invoices').createIndex({ txid: 1 }, { sparse: true });
+  // One live pending invoice per user — backs the double-submit race guard.
+  await db.collection('btc_invoices').createIndex(
+    { user_id: 1, status: 1 },
+    { unique: true, partialFilterExpression: { status: 'pending' } },
+  );
 
   // Contact messages + newsletter subscribers.
   await db.collection('contact_messages').createIndex({ created_at: -1 });

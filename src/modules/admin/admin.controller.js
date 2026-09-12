@@ -12,7 +12,7 @@ export const login = wrapAsync(async (req, res) => {
   const { email, password } = req.validated;
   const db = getDb();
 
-  const admin = await db.collection('admins').findOne({ email });
+  const admin = await db.collection('admins').findOne({ email: email.toLowerCase().trim() });
   if (!admin) throw Errors.Unauthorized('Invalid email or password');
 
   if (!verifyPassword(password, admin.password_hash)) {
@@ -63,6 +63,7 @@ export const changePassword = wrapAsync(async (req, res) => {
   const db = getDb();
 
   const admin = await db.collection('admins').findOne({ _id: new ObjectId(req.admin.admin_id) });
+  if (!admin) throw Errors.Unauthorized('Authentication required');
   if (!verifyPassword(currentPassword, admin.password_hash)) {
     throw Errors.BadRequest('Current password is incorrect');
   }

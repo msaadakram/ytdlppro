@@ -148,23 +148,18 @@ export const createPortal = wrapAsync(async (req, res) => {
 });
 
 /**
- * PATCH /api/billing/plan — downgrade to `free` only (cancel Pro).
+ * PATCH /api/billing/plan — downgrade to `free` only (cancel paid plan).
  * Upgrades require a paid BTC invoice; the old free-Pro toggle is removed.
  */
 export const setPlan = wrapAsync(async (req, res) => {
   const db = getDb();
   const { plan } = req.validated;
 
-  if (plan !== 'free') {
-    throw Errors.BadRequest('Pay with Bitcoin to upgrade: POST /api/billing/btc/invoice');
-  }
-
   const now = new Date();
-  const renews = plan === 'pro' ? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000) : null;
 
   await db.collection('users').updateOne(
     { _id: new ObjectId(req.user.id) },
-    { $set: { plan, plan_expires_at: renews, updated_at: now } },
+    { $set: { plan, plan_expires_at: null, updated_at: now } },
   );
 
   notifyPlanChanged(req.user.id, plan).catch(() => {});
@@ -178,7 +173,7 @@ export const setPlan = wrapAsync(async (req, res) => {
       price: updated.price,
       interval: updated.interval,
       features: updated.features,
-      renews_at: renews,
+      renews_at: null,
     },
   });
 });

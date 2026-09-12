@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getDb } from './index.js';
+import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 
 function hashPassword(password) {
@@ -22,6 +23,11 @@ export async function seedAdmin() {
   if (existing) return;
 
   // Production override: seed the first admin from env instead of defaults.
+  // Fail closed in production: predictable default creds on an exposed
+  // first boot mean instant takeover.
+  if (config.isProd && !process.env.ADMIN_PASSWORD) {
+    throw new Error('Refusing to seed default admin credentials in production. Set ADMIN_EMAIL/ADMIN_PASSWORD.');
+  }
   const email = (process.env.ADMIN_EMAIL || 'admin@downforge.me').toLowerCase();
   const password = process.env.ADMIN_PASSWORD || 'admin123';
   const usingDefaults = !process.env.ADMIN_PASSWORD;
