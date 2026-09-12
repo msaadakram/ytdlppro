@@ -6,6 +6,7 @@ import { metrics } from '../core/metrics.js';
 import { jobStore, JobStatus } from '../core/jobStore.js';
 import { cookieStore } from '../core/cookieStore.js';
 import downloadQueue from '../queue/index.js';
+import { getMailStatus } from '../utils/mailer.js';
 import { config } from '../config/index.js';
 
 const startedAt = Date.now();
@@ -97,10 +98,19 @@ export function getStatus(_req, res) {
     concurrency: config.maxConcurrentDownloads,
   };
 
+  const mail = getMailStatus();
+
   const reasons = [];
   const degradedEndpoint = endpoints.find((e) => e.state === 'degraded');
   if (degradedEndpoint) {
     reasons.push(`High error rate on ${degradedEndpoint.path}`);
+  }
+  // Surface broken signup/reset email delivery on the status page instead of
+  // failing silently (users get stuck on the verify screen otherwise).
+  if (!mail.configured) {
+    reasons.push('Verification emails are not configured (RESEND_API_KEY missing)');
+  } else if (mail.testSender) {
+    reasons.push('Verification emails use the Resend test sender (only reaches the account owner)');
   }
   if (queue.waiting > DEGRADED_QUEUE_DEPTH) {
     reasons.push(`${queue.waiting} downloads waiting in queue`);
@@ -125,6 +135,7 @@ export function getStatus(_req, res) {
       },
       queue,
       jobs,
+      mail,
       endpoints,
       platforms: SUPPORTED_PLATFORMS.map((p) => ({
         id: p,
