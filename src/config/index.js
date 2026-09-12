@@ -64,6 +64,14 @@ export const config = {
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
   stripeProPriceId: process.env.STRIPE_PRO_PRICE_ID || '',
 
+  // Bitcoin payments (primary rail — no keys, no KYC).
+  // Single receiving address; invoices are matched by exact satoshi amount
+  // inside a payment window and auto-confirmed via mempool.space.
+  btcAddress: process.env.BTC_ADDRESS || 'bc1qfqmkdqa80fzhcadgt7ep58vwrphwahmjcm6t7a',
+  btcInvoiceMinutes: parseInt(process.env.BTC_INVOICE_MINUTES || '30', 10),
+  btcRequiredConfirmations: parseInt(process.env.BTC_REQUIRED_CONFIRMATIONS || '1', 10),
+  btcRateCacheSec: parseInt(process.env.BTC_RATE_CACHE_SEC || '60', 10),
+
   // Google OAuth — required for Google Sign-In. Get Client ID from Google Cloud Console.
   // https://console.cloud.google.com/apis/credentials
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',

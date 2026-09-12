@@ -1,12 +1,16 @@
 /**
  * Billing/plan configuration.
  *
- * Stripe keys are OPTIONAL. When `STRIPE_SECRET_KEY` is unset, the billing
- * routes degrade gracefully: the plan can still be toggled directly (useful in
- * development / demos), and invoices come from the seeded `invoices` collection.
+ * Primary rail is BITCOIN (`BTC_ADDRESS`): the Pro plan is priced in USD and
+ * paid in BTC at the live rate. Invoices carry an exact satoshi amount and
+ * are auto-confirmed by matching on-chain payments (see
+ * `src/modules/billing/btc.js`). Manual renewal — there are no subscriptions
+ * or auto-charges on the BTC rail.
  *
- * In production, set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and
- * STRIPE_PRO_PRICE_ID to enable real checkout + webhooks + the customer portal.
+ * Stripe code paths are LEGACY (kept for existing subscribers' webhooks).
+ * Card checkout for new upgrades is disabled — `createCheckout` without
+ * Stripe configured now errors toward BTC instead of granting free Pro, and
+ * `setPlan` only allows downgrades to `free`.
  */
 
 export const PLANS = Object.freeze({

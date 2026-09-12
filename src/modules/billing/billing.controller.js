@@ -12,6 +12,9 @@ function publicInvoiceShape(inv) {
     number: inv.number,
     amount: inv.amount,
     currency: inv.currency || 'usd',
+    btc_amount: inv.btc_amount || null,
+    sats: inv.sats || null,
+    txid: inv.txid || null,
     status: inv.status,
     period_start: inv.period_start || null,
     period_end: inv.period_end || null,
@@ -27,7 +30,7 @@ async function loadUser(db, userId) {
 
 /**
  * GET /api/billing/plan
- * Current plan details + feature list + renewal date + a `stripe_enabled` flag.
+ * Current plan details + feature list + renewal date + BTC rail info.
  */
 export const getPlanState = wrapAsync(async (req, res) => {
   const db = getDb();
@@ -45,6 +48,12 @@ export const getPlanState = wrapAsync(async (req, res) => {
       status: plan.id === 'pro' ? 'Active' : '—',
       renews_at: user?.plan_expires_at || null,
       stripe_enabled: Boolean(getStripe()),
+      btc: {
+        enabled: true,
+        address: config.btcAddress,
+        invoice_minutes: config.btcInvoiceMinutes,
+        required_confirmations: config.btcRequiredConfirmations,
+      },
     },
   });
 });
@@ -68,26 +77,17 @@ export const listInvoices = wrapAsync(async (req, res) => {
 
 /**
  * POST /api/billing/checkout
- * Create a Stripe Checkout Session for the Pro plan.
- * Falls back to a direct plan toggle when Stripe is not configured.
+ * LEGACY card checkout. New upgrades go through the BTC rail
+ * (`POST /api/billing/btc/invoice`) — the old no-Stripe fallback granted
+ * free Pro and is therefore disabled.
  */
 export const createCheckout = wrapAsync(async (req, res) => {
   const db = getDb();
   const user = await loadUser(db, req.user.id);
   const stripe = getStripe();
 
-  // Fallback (no Stripe configured): toggle plan directly so the flow still works end-to-end.
   if (!stripe) {
-    const now = new Date();
-    const renews = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-    await db.collection('users').updateOne(
-      { _id: user._id },
-      { $set: { plan: 'pro', plan_expires_at: renews, updated_at: now } },
-    );
-    return res.json({
-      success: true,
-      data: { url: null, fallback: true, message: 'Stripe not configured — plan upgraded directly.' },
-    });
+    throw Errors.BadRequest('Card payments are disabled. Upgrade to Pro with Bitcoin: POST /api/billing/btc/invoice');
   }
 
   if (!config.stripeProPriceId) {
@@ -137,15 +137,15 @@ export const createPortal = wrapAsync(async (req, res) => {
 });
 
 /**
- * POST /api/billing/plan  (manual fallback)
- * Directly set the plan when Stripe is not configured.
+ * PATCH /api/billing/plan — downgrade to `free` only (cancel Pro).
+ * Upgrades require a paid BTC invoice; the old free-Pro toggle is removed.
  */
 export const setPlan = wrapAsync(async (req, res) => {
   const db = getDb();
   const { plan } = req.validated;
 
-  if (getStripe()) {
-    throw Errors.BadRequest('Use Stripe checkout to change plans');
+  if (plan === 'pro') {
+    throw Errors.BadRequest('Pay with Bitcoin to upgrade to Pro: POST /api/billing/btc/invoice');
   }
 
   const now = new Date();

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { jobStore, JobStatus } from '../core/jobStore.js';
+import { getDb } from '../db/index.js';
+import { expireStaleInvoices } from '../modules/billing/btc.js';
 
 async function safeUnlink(p) {
   try {
@@ -58,6 +60,13 @@ export async function runCleanup() {
     if (job.status === JobStatus.FAILED && job.completedAt && now - job.completedAt > ttl) {
       jobStore.remove(job.id);
     }
+  }
+
+  // Expire stale BTC invoices (never deletes — late payments still credit).
+  try {
+    await expireStaleInvoices(getDb());
+  } catch {
+    /* DB not ready — file cleanup below still runs */
   }
 
   const tempRemoved = await cleanDir(config.tempDir, ttl);

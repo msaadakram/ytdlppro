@@ -35,6 +35,11 @@ export async function connectDb() {
   await db.collection('auth_codes').createIndex({ email: 1, purpose: 1, used: 1 });
   await db.collection('auth_codes').createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
 
+  // Bitcoin invoices (history is kept forever; expiry only flips status).
+  await db.collection('btc_invoices').createIndex({ user_id: 1, created_at: -1 });
+  await db.collection('btc_invoices').createIndex({ status: 1, expires_at: 1 });
+  await db.collection('btc_invoices').createIndex({ txid: 1 }, { sparse: true });
+
   logger.info({ uri: URI, db: DB_NAME }, 'mongodb connected');
   return db;
 }
