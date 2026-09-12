@@ -163,12 +163,14 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
     .find({ user_id: user._id, status: { $in: ['pending', 'confirming', 'underpaid', 'expired'] } })
     .sort({ created_at: -1 })
     .toArray();
-  for (const o of open) {
-    try {
-      const settled = await refreshInvoice(db, o);
-      if (settled.status === 'confirmed') return settled;
-    } catch (err) {
-      logger.warn({ err: err.message, invoiceId: o._id.toString() }, 'btc: settle check failed');
+  // Settle in parallel (shared 20s chain-scan cache dedupes the network
+  // work): sequential scans made invoice creation slow enough to trip
+  // serverless proxy timeouts (HTTP 502) on the switch-plan flow.
+  const settled = await Promise.allSettled(open.map((o) => refreshInvoice(db, o)));
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value?.status === 'confirmed') return r.value;
+    if (r.status === 'rejected') {
+      logger.warn({ err: r.reason?.message }, 'btc: settle check failed');
     }
   }
   const pending = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
