@@ -47,6 +47,8 @@ export const transcribeMedia = wrapAsync(async (req, res) => {
             });
         });
 
+    // Usage keeps its detected-platform label here; metered() only enforces.
+    logUsage(req.user, 'transcribe', { platform });
     res.status(202).json({
         success: true,
         data: {
@@ -56,5 +58,4 @@ export const transcribeMedia = wrapAsync(async (req, res) => {
             status: 'started',
         },
     });
-    logUsage(req.user, 'transcribe', { platform });
 });

@@ -1,6 +1,7 @@
 import { getDb, ObjectId } from '../../db/index.js';
 import { config } from '../../config/index.js';
 import { getPlan, PLANS } from '../../config/billing.js';
+import { quotaState } from '../../middlewares/quota.js';
 import { getStripe } from './stripe.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { Errors } from '../../utils/HttpError.js';
@@ -56,6 +57,16 @@ export const getPlanState = wrapAsync(async (req, res) => {
       },
     },
   });
+});
+
+/**
+ * GET /api/billing/quota
+ * This month's usage vs the user's plan limits (burst + monthly quota).
+ */
+export const getQuota = wrapAsync(async (req, res) => {
+  const db = getDb();
+  const state = await quotaState(db, req.user.id);
+  res.json({ success: true, data: state });
 });
 
 /**
@@ -144,8 +155,8 @@ export const setPlan = wrapAsync(async (req, res) => {
   const db = getDb();
   const { plan } = req.validated;
 
-  if (plan === 'pro') {
-    throw Errors.BadRequest('Pay with Bitcoin to upgrade to Pro: POST /api/billing/btc/invoice');
+  if (plan !== 'free') {
+    throw Errors.BadRequest('Pay with Bitcoin to upgrade: POST /api/billing/btc/invoice');
   }
 
   const now = new Date();

@@ -1,11 +1,12 @@
 import { z } from 'zod';
 
-/** Manual fallback plan toggle (downgrade only — upgrades go through BTC). */
+/** Manual plan control (downgrade to free only — paid tiers go through BTC). */
 export const setPlanSchema = z.object({
-  plan: z.enum(['free', 'pro']),
+  plan: z.enum(['free', 'starter', 'pro']),
 });
 
-/** BTC invoice creation — monthly or annual Pro. */
+/** BTC invoice creation — Starter or Pro, monthly or annual. */
 export const btcInvoiceSchema = z.object({
+  plan: z.enum(['starter', 'pro']).optional().default('pro'),
   period: z.enum(['month', 'year']).optional().default('month'),
 });

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getPlanState,
+  getQuota,
   listInvoices,
   createCheckout,
   createPortal,
@@ -21,6 +22,7 @@ import { infoLimiter } from '../../middlewares/rateLimit.js';
 const router = Router();
 
 router.get('/plan', requireUser, getPlanState);
+router.get('/quota', requireUser, getQuota);
 router.patch('/plan', requireUser, validate(setPlanSchema), setPlan);
 router.get('/invoices', requireUser, listInvoices);
 router.post('/checkout', requireUser, createCheckout);

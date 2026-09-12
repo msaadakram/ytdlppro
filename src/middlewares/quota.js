@@ -1,0 +1,109 @@
+import { getDb, ObjectId } from '../db/index.js';
+import { getPlan } from '../config/billing.js';
+import { Errors, HttpError } from '../utils/HttpError.js';
+import { logUsage } from '../core/usage.js';
+
+const KIND_RE = /\/(info|download|audio|transcribe)\/?$/;
+const MONTH_CACHE_MS = 60_000;
+
+const minuteWindows = new Map(); // userId -> { start, count }
+const monthCache = new Map(); // userId -> { monthKey, count, at }
+
+function monthStart(d = new Date()) {
+  return new Date(d.getFullYear(), d.getMonth(), 1);
+}
+
+export function monthResetDate(d = new Date()) {
+  return new Date(d.getFullYear(), d.getMonth() + 1, 1);
+}
+
+/** Metered requests this calendar month (all kinds). 60s cache per user. */
+export async function monthlyUsage(db, userId) {
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${now.getMonth()}`;
+  const cached = monthCache.get(userId);
+  if (cached && cached.monthKey === monthKey && now.getTime() - cached.at < MONTH_CACHE_MS) {
+    return cached.count;
+  }
+  const count = await db.collection('usage_events').countDocuments({
+    user_id: new ObjectId(userId),
+    created_at: { $gte: monthStart(now) },
+  });
+  if (monthCache.size > 5000) monthCache.clear();
+  monthCache.set(userId, { monthKey, count, at: now.getTime() });
+  return count;
+}
+
+function minuteCheck(userId, limit) {
+  const now = Date.now();
+  let w = minuteWindows.get(userId);
+  if (!w || now - w.start >= 60_000) {
+    w = { start: now, count: 0 };
+    minuteWindows.set(userId, w);
+  }
+  if (minuteWindows.size > 10000) {
+    for (const [k, v] of minuteWindows) {
+      if (now - v.start >= 60_000) minuteWindows.delete(k);
+    }
+  }
+  w.count += 1;
+  return w.count <= limit;
+}
+
+/** Snapshot for GET /api/billing/quota. */
+export async function quotaState(db, userId) {
+  const user = await db.collection('users').findOne({ _id: new ObjectId(userId) });
+  const plan = getPlan(user?.plan);
+  const used = await monthlyUsage(db, userId);
+  return {
+    plan: plan.id,
+    name: plan.name,
+    per_minute: plan.ratePerMinute,
+    monthly_quota: plan.monthlyQuota,
+    used_this_month: used,
+    remaining: Math.max(0, plan.monthlyQuota - used),
+    resets_at: monthResetDate().toISOString(),
+  };
+}
+
+/**
+ * Per-plan metering for info/download/audio/transcribe.
+ * Mounted per platform router (after optionalAuth, so req.user is set).
+ * Anonymous users skip (IP limiters apply); quota rejections never consume
+ * quota themselves. With { log:false } only enforces (used where controllers
+ * already log usage with richer labels, e.g. universal auto-detect).
+ */
+export function metered(platform, { log = true } = {}) {
+  return async (req, res, next) => {
+    try {
+      if (req.method !== 'POST') return next();
+      const m = req.path.match(KIND_RE);
+      if (!m) return next();
+      if (!req.user) return next();
+      const kind = m[1];
+      const plan = getPlan(req.user.plan);
+
+      if (!minuteCheck(req.user.id, plan.ratePerMinute)) {
+        throw Errors.TooMany(
+          `Too many requests — your ${plan.name} plan allows ${plan.ratePerMinute}/min. Slow down and try again shortly.`,
+        );
+      }
+
+      const db = getDb();
+      const used = await monthlyUsage(db, req.user.id);
+      if (used >= plan.monthlyQuota) {
+        throw new HttpError(
+          429,
+          'QUOTA_EXCEEDED',
+          `Monthly request limit reached (${plan.monthlyQuota.toLocaleString()} on ${plan.name}). Upgrade for a higher quota — usage resets on ${monthResetDate().toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}.`,
+          { plan: plan.id, quota: plan.monthlyQuota, used },
+        );
+      }
+
+      if (log) logUsage(req.user, kind, { platform }).catch(() => {});
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  };
+}

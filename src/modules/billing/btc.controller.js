@@ -63,16 +63,16 @@ export const getBtcRate = wrapAsync(async (_req, res) => {
 });
 
 /**
- * POST /api/billing/btc/invoice { period?: 'month'|'year' }
+ * POST /api/billing/btc/invoice { plan?: 'starter'|'pro', period?: 'month'|'year' }
  * Creates (or reuses) a pending invoice. Settles open invoices first so a
  * late payment credits instead of letting the user pay twice.
  */
 export const createBtcInvoice = wrapAsync(async (req, res) => {
   const db = getDb();
-  const { period } = req.validated;
+  const { plan, period } = req.validated;
   const user = await db.collection('users').findOne({ _id: new ObjectId(req.user.id) });
   if (!user) throw Errors.Unauthorized('Authentication required');
-  const inv = await createInvoice(db, user, period);
+  const inv = await createInvoice(db, user, plan, period);
   res.status(201).json({ success: true, data: { invoice: publicBtcInvoice(inv) } });
 });
 

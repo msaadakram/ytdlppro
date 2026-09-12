@@ -13,18 +13,45 @@
  * `setPlan` only allows downgrades to `free`.
  */
 
+/**
+ * Request quotas per plan.
+ * - ratePerMinute: burst ceiling on info/download/audio/transcribe (per user).
+ * - monthlyQuota: total metered requests per calendar month (all kinds).
+ * Anonymous users are governed by the IP-based limiters instead.
+ */
 export const PLANS = Object.freeze({
   free: {
     id: 'free',
     name: 'Free',
     price: 0,
     interval: 'month',
+    ratePerMinute: 10,
+    monthlyQuota: 1000,
     features: [
       'Standard-definition video',
       'MP3 & M4A audio',
       'Core formats',
       'Standard processing speed',
       '200+ platforms',
+      '10 requests/min',
+      '1,000 requests/month',
+    ],
+  },
+  starter: {
+    id: 'starter',
+    name: 'Starter',
+    price: 3,
+    interval: 'month',
+    ratePerMinute: 30,
+    monthlyQuota: 5000,
+    features: [
+      'Everything in Free',
+      'HD 1080p video',
+      'Priority processing',
+      'No ads',
+      '200+ platforms',
+      '30 requests/min',
+      '5,000 requests/month',
     ],
   },
   pro: {
@@ -32,7 +59,10 @@ export const PLANS = Object.freeze({
     name: 'Pro',
     price: 9,
     interval: 'month',
+    ratePerMinute: 60,
+    monthlyQuota: 20000,
     features: [
+      'Everything in Starter',
       'Unlimited downloads',
       '4K Ultra HD video',
       'All formats incl. FLAC & WebP',
@@ -40,6 +70,8 @@ export const PLANS = Object.freeze({
       '200+ platforms',
       'Batch playlist downloads',
       'No ads',
+      '60 requests/min',
+      '20,000 requests/month',
     ],
   },
 });

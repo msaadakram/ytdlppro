@@ -42,8 +42,11 @@ export function invoicePeriodDays(period) {
   return period === 'year' ? 365 : 30;
 }
 
-export function invoiceUsd(period) {
-  const monthly = getPlan('pro').price || 9;
+export const PAID_PLANS = ['starter', 'pro'];
+
+export function invoiceUsd(planId = 'pro', period = 'month') {
+  const monthly = getPlan(planId).price || 0;
+  if (!(monthly > 0)) throw Errors.BadRequest('Plan is not purchasable');
   return period === 'year' ? monthly * 10 : monthly;
 }
 
@@ -148,7 +151,8 @@ function invoiceNumber() {
  * open invoices — a late payment credits automatically instead of letting
  * the user pay twice.
  */
-export async function createInvoice(db, user, period = 'month') {
+export async function createInvoice(db, user, planId = 'pro', period = 'month') {
+  if (!PAID_PLANS.includes(planId)) throw Errors.BadRequest('Plan is not purchasable');
   const col = db.collection('btc_invoices');
   const open = await col
     .find({ user_id: user._id, status: { $in: ['pending', 'confirming', 'underpaid', 'expired'] } })
@@ -165,7 +169,7 @@ export async function createInvoice(db, user, period = 'month') {
   const pending = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
   if (pending) return pending;
 
-  const usd = invoiceUsd(period);
+  const usd = invoiceUsd(planId, period);
   const { usd: rate } = await getBtcUsdRate();
   const baseSats = Math.round((usd / rate) * 1e8);
   const fingerprint = crypto.randomInt(0, 1000); // unique exact amount per invoice
@@ -176,7 +180,7 @@ export async function createInvoice(db, user, period = 'month') {
   const doc = {
     user_id: user._id,
     number: invoiceNumber(),
-    plan: 'pro',
+    plan: planId,
     period,
     usd_amount: usd,
     rate_usd: rate,
@@ -277,9 +281,9 @@ export async function confirmInvoice(db, invoiceId, extra = {}) {
     const plan_expires_at = new Date(base.getTime() + days * 864e5);
     await db.collection('users').updateOne(
       { _id: user._id },
-      { $set: { plan: 'pro', plan_expires_at, updated_at: now } },
+      { $set: { plan: inv.plan, plan_expires_at, updated_at: now } },
     );
-    notifyPlanChanged(inv.user_id.toString(), 'pro').catch(() => {});
+    notifyPlanChanged(inv.user_id.toString(), inv.plan).catch(() => {});
     await db.collection('invoices').updateOne(
       { btc_invoice_id: inv._id },
       {

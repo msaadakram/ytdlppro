@@ -28,6 +28,7 @@ import universalRoutes from '../modules/universal/universal.routes.js';
 import transcriptionRoutes from '../modules/transcription/transcription.routes.js';
 import { contactRouter, newsletterRouter } from '../modules/contact/contact.routes.js';
 import { optionalAuth } from '../middlewares/userAuth.js';
+import { metered } from '../middlewares/quota.js';
 
 const router = Router();
 
@@ -52,28 +53,30 @@ router.use('/notifications', notificationsRoutes);
 // present, sets req.user = null otherwise. Does NOT block anonymous requests.
 router.use(optionalAuth);
 
-// Platform modules (now have access to req.user for download attribution)
-router.use('/youtube', youtubeRoutes);
-router.use('/tiktok', tiktokRoutes);
-router.use('/instagram', instagramRoutes);
-router.use('/facebook', facebookRoutes);
-router.use('/vimeo', vimeoRoutes);
-router.use('/twitch', twitchRoutes);
-router.use('/dailymotion', dailymotionRoutes);
-router.use('/reddit', redditRoutes);
-router.use('/soundcloud', soundcloudRoutes);
+// Platform modules (now have access to req.user for download attribution).
+// metered() enforces per-plan burst + monthly quotas and logs usage;
+// universal/transcribe only enforce (their controllers log richer labels).
+router.use('/youtube', metered('youtube'), youtubeRoutes);
+router.use('/tiktok', metered('tiktok'), tiktokRoutes);
+router.use('/instagram', metered('instagram'), instagramRoutes);
+router.use('/facebook', metered('facebook'), facebookRoutes);
+router.use('/vimeo', metered('vimeo'), vimeoRoutes);
+router.use('/twitch', metered('twitch'), twitchRoutes);
+router.use('/dailymotion', metered('dailymotion'), dailymotionRoutes);
+router.use('/reddit', metered('reddit'), redditRoutes);
+router.use('/soundcloud', metered('soundcloud'), soundcloudRoutes);
 
-router.use('/kick', kickRoutes);
-router.use('/snapchat', snapchatRoutes);
-router.use('/linkedin', linkedinRoutes);
-router.use('/pinterest', pinterestRoutes);
-router.use('/niconico', niconicoRoutes);
+router.use('/kick', metered('kick'), kickRoutes);
+router.use('/snapchat', metered('snapchat'), snapchatRoutes);
+router.use('/linkedin', metered('linkedin'), linkedinRoutes);
+router.use('/pinterest', metered('pinterest'), pinterestRoutes);
+router.use('/niconico', metered('niconico'), niconicoRoutes);
 
 // Transcription endpoint — auto-detect platform for any URL
-router.use('/transcribe', transcriptionRoutes);
+router.use('/transcribe', metered('transcribe', { log: false }), transcriptionRoutes);
 
 // Universal endpoint — auto-detect platform for any URL
-router.use('/', universalRoutes);
+router.use('/', metered('universal', { log: false }), universalRoutes);
 
 // Admin
 router.use('/admin', adminRoutes);
