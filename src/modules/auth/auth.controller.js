@@ -83,7 +83,26 @@ export const register = wrapAsync(async (req, res) => {
   const normalizedEmail = email.toLowerCase();
 
   const existing = await db.collection('users').findOne({ email: normalizedEmail });
-  if (existing) throw Errors.Conflict('An account with that email already exists');
+  if (existing) {
+    // Recovery: the account exists but was never verified — the first email
+    // was lost, expired, or went to spam. A bare 409 dead-ends the user here
+    // (retrying signup can never succeed), so resend a fresh code and tell
+    // the client to continue on the verify screen instead.
+    // (409 already discloses existence, so this leaks nothing new.)
+    if (existing.email_verified === false) {
+      const wait = await cooldownSeconds(db, { email: normalizedEmail, purpose: PURPOSES.VERIFY_EMAIL });
+      if (wait > 0) {
+        throw Errors.TooMany(`Please wait ${wait}s before requesting a new code.`);
+      }
+      await sendAuthCode(db, existing, PURPOSES.VERIFY_EMAIL);
+      throw new HttpError(
+        409,
+        'EMAIL_NOT_VERIFIED',
+        'This email is already registered but not verified. We have sent a fresh verification code — check your inbox and spam folder.',
+      );
+    }
+    throw Errors.Conflict('An account with that email already exists. Please sign in instead.');
+  }
 
   const now = new Date();
   const name = `${first_name} ${last_name}`.trim();
