@@ -43,6 +43,21 @@ export const config = {
   ytdlpBin: process.env.YTDLP_BIN || path.resolve(ROOT, 'bin', 'yt-dlp'),
   ffmpegBin: process.env.FFMPEG_BIN || path.resolve(ROOT, 'bin', 'ffmpeg', 'ffmpeg'),
 
+  // Egress proxy for yt-dlp (Heroku dynos share flagged AWS IPs; a static or
+  // residential proxy gives YouTube a clean/trusted source IP).
+  // Explicit first, then Heroku add-on URLs (Fixie / QuotaGuard Static).
+  ytdlpProxy: process.env.YTDLP_PROXY
+    || process.env.FIXIE_URL
+    || process.env.QUOTAGUARDSTATIC_URL
+    || '',
+
+  // Bot-check pacing + client rotation (see fixes for "Sign in to confirm
+  // you're not a bot"): seconds slept between extractor requests on YouTube
+  // info fetches (0 disables), and an optional PO token for tough cases
+  // (advanced: must match the web client session it was minted for).
+  ytdlpSleepRequests: num(process.env.YTDLP_SLEEP_REQUESTS, 1, 0, 10),
+  youtubePoToken: process.env.YOUTUBE_PO_TOKEN || '',
+
   // Cookie authentication for platforms that require login (e.g. Instagram).
   // COOKIES_FILE: path to a Netscape-format cookies.txt file
   // COOKIES_FROM_BROWSER: browser name to extract cookies from (e.g. 'chrome', 'firefox')

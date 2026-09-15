@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { createApp } from './app.js';
 import { config } from './config/index.js';
 import { ensureDirs } from './config/dirs.js';
@@ -35,6 +36,15 @@ async function boot() {
   }
 
   server.listen(config.port, () => {
+    // A stale yt-dlp is the #1 cause of "Sign in to confirm you're not a
+    // bot" — surface the running version on every boot so staleness is
+    // visible in Heroku logs (binaries refresh via YTDLP_UPDATE_DAYS).
+    try {
+      const v = execFileSync(config.ytdlpBin, ['--version'], { encoding: 'utf8', timeout: 15000 }).trim();
+      logger.info({ ytdlp: v, proxy: Boolean(config.ytdlpProxy) }, 'yt-dlp binary version');
+    } catch (err) {
+      logger.error({ err: err.message, bin: config.ytdlpBin }, 'yt-dlp binary missing or not executable');
+    }
     logger.info(
       { port: config.port, env: config.env, concurrency: config.maxConcurrentDownloads },
       'ytback server listening'

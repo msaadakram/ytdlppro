@@ -1,40 +1,92 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
 import { cookieStore } from './cookieStore.js';
 
-function injectCookieArgs(args, platform) {
+function resolveCookieFile(platform) {
     if (platform) {
         const cookieFile = cookieStore.getCookieFile(platform);
-        if (cookieFile) {
-            args.unshift('--cookies', cookieFile);
-            return;
-        }
+        if (cookieFile && fs.existsSync(cookieFile)) return cookieFile;
     }
     const cf = config.cookiesFile;
-    if (cf && fs.existsSync(cf)) {
-        args.unshift('--cookies', cf);
-    } else if (config.cookiesFileDefault && fs.existsSync(config.cookiesFileDefault)) {
-        args.unshift('--cookies', config.cookiesFileDefault);
-    } else if (config.cookiesFromBrowser) {
+    if (cf && fs.existsSync(cf)) return cf;
+    if (config.cookiesFileDefault && fs.existsSync(config.cookiesFileDefault)) {
+        return config.cookiesFileDefault;
+    }
+    return null;
+}
+
+/**
+ * Stage a PRIVATE per-invocation copy of the cookie file and prepend
+ * `--cookies <copy>` to args. Returns a cleanup fn that unlinks the copy.
+ *
+ * Why a copy: yt-dlp rewrites the --cookies file in place on every run
+ * (cookie save-back). Sharing one file across concurrent jobs risks torn
+ * writes, and a single rejected session (server-cleared cookies) would
+ * permanently wipe the stored login. The copy absorbs all mutation.
+ */
+function stageCookieArgs(args, platform) {
+    const noop = () => {};
+    const src = resolveCookieFile(platform);
+    if (src) {
+        try {
+            fs.mkdirSync(config.tempDir, { recursive: true });
+            const dest = path.join(
+                config.tempDir,
+                `cookies_${platform || 'global'}_${process.pid}_${crypto.randomUUID().slice(0, 8)}.txt`,
+            );
+            fs.copyFileSync(src, dest);
+            fs.chmodSync(dest, 0o600);
+            args.unshift('--cookies', dest);
+            return () => {
+                try { fs.unlinkSync(dest); } catch { /* already gone */ }
+            };
+        } catch (err) {
+            logger.warn({ err: err.message, platform }, 'cookie staging failed; continuing without staged copy');
+        }
+    }
+    if (config.cookiesFromBrowser) {
         args.unshift('--cookies-from-browser', config.cookiesFromBrowser);
     }
+    return noop;
+}
+
+/**
+ * Egress proxy args for yt-dlp. Heroku dynos share flagged AWS IPs, so all
+ * YouTube traffic can be routed through a static/residential proxy instead.
+ * Reads config.ytdlpProxy (YTDLP_PROXY, else FIXIE_URL/QUOTAGUARDSTATIC_URL).
+ */
+function proxyArgs() {
+    if (config.ytdlpProxy && config.ytdlpProxy.trim()) {
+        return ['--proxy', config.ytdlpProxy.trim()];
+    }
+    return [];
 }
 
 /**
  * Build platform-specific extractor args for yt-dlp.
  * Different platforms need different extractor args to work reliably.
+ * `playerClient` overrides the YouTube player client (used for bot-check
+ * fallback rotation: android,web → android → web).
  */
-function buildExtractorArgs(platform) {
+function buildExtractorArgs(platform, playerClient = 'android,web') {
     const args = [];
 
     // Always include generic impersonation for better compatibility
     args.push('--extractor-args', 'generic:impersonate');
 
     // YouTube needs android client for better format availability
-    args.push('--extractor-args', 'youtube:player_client=android,web');
+    args.push('--extractor-args', `youtube:player_client=${playerClient}`);
+
+    // Optional PO token for tough bot checks (advanced: must match the
+    // session it was minted for; unset by default).
+    if (platform === 'youtube' && config.youtubePoToken && config.youtubePoToken.trim()) {
+        args.push('--extractor-args', `youtube:po_token=web+${config.youtubePoToken.trim()}`);
+    }
 
     // Facebook requires specific extractor args to bypass restrictions
     if (platform === 'facebook') {
@@ -44,17 +96,54 @@ function buildExtractorArgs(platform) {
     return args;
 }
 
-export function fetchInfo(url, platform, { timeoutMs = config.maxDownloadTime * 1000 } = {}) {
-    const args = [
-        '--no-warnings',
-        '--no-playlist',
-        '--dump-single-json',
-        '--no-check-certificate',
-        ...buildExtractorArgs(platform),
-        url,
-    ];
-    injectCookieArgs(args, platform);
-    return runYtdlpJson(args, { timeoutMs });
+/** YouTube player clients to try in order when the bot check fires. */
+const YT_CLIENT_FALLBACKS = ['android,web', 'android', 'web'];
+
+/** True when yt-dlp failed with YouTube's bot challenge (retryable with another client). */
+function isBotChallenge(msg) {
+    return /not a bot|sign in to confirm|confirm you['’]re not a bot|po_token|player response|nsig| completes? (the )?challenge/i.test(String(msg || ''));
+}
+
+function sleepArgs(platform) {
+    if (platform === 'youtube' && config.ytdlpSleepRequests > 0) {
+        return ['--sleep-requests', String(config.ytdlpSleepRequests)];
+    }
+    return [];
+}
+
+export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadTime * 1000 } = {}) {
+    const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
+    let lastErr = null;
+    for (const client of clients) {
+        const args = [
+            '--no-warnings',
+            '--no-playlist',
+            '--dump-single-json',
+            '--no-check-certificate',
+            ...proxyArgs(),
+            ...sleepArgs(platform),
+            ...buildExtractorArgs(platform, client || undefined),
+            url,
+        ];
+        const cleanupCookies = stageCookieArgs(args, platform);
+        try {
+            const info = await runYtdlpJson(args, { timeoutMs });
+            if (client && client !== clients[0]) {
+                logger.info({ platform, client }, 'yt-dlp info succeeded on fallback player client');
+            }
+            return info;
+        } catch (err) {
+            lastErr = err;
+            if (platform === 'youtube' && client !== clients[clients.length - 1] && isBotChallenge(err.message)) {
+                logger.warn({ platform, client, err: err.message }, 'bot challenge; retrying with next player client');
+                continue;
+            }
+            throw err;
+        } finally {
+            cleanupCookies();
+        }
+    }
+    throw lastErr;
 }
 
 /**
@@ -158,17 +247,45 @@ export function parseFilenameLine(line) {
     return m ? m[1].trim() : null;
 }
 
+/** Rewrite the youtube:player_client value inside a built args array. */
+function swapPlayerClient(args, client) {
+    const idx = args.findIndex((a, i) => i > 0 && args[i - 1] === '--extractor-args'
+        && typeof a === 'string' && a.startsWith('youtube:player_client='));
+    if (idx !== -1) args[idx] = `youtube:player_client=${client}`;
+}
+
 /**
  * Run a download. Calls onProgress for each progress line.
  * Resolves with { filepath } when finished.
+ * On YouTube bot challenges, retries with fallback player clients.
  */
-export function runDownload(args, platform, { onProgress, onFilename, timeoutMs = config.maxDownloadTime * 1000 } = {}) {
+export async function runDownload(args, platform, { onProgress, onFilename, timeoutMs = config.maxDownloadTime * 1000 } = {}) {
     const hasExtractorArgs = args.includes('--extractor-args');
     if (!hasExtractorArgs) {
         args.unshift('--extractor-args', 'youtube:player_client=android,web');
         args.unshift('--extractor-args', 'generic:impersonate');
     }
-    injectCookieArgs(args, platform);
+    if (!args.includes('--proxy')) args.unshift(...proxyArgs());
+    const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
+    let lastErr = null;
+    for (const client of clients) {
+        if (client && client !== clients[0]) swapPlayerClient(args, client);
+        try {
+            return await runDownloadOnce(args, platform, { onProgress, onFilename, timeoutMs });
+        } catch (err) {
+            lastErr = err;
+            if (platform === 'youtube' && client !== clients[clients.length - 1] && isBotChallenge(err.message)) {
+                logger.warn({ platform, client, err: err.message }, 'download bot challenge; retrying with next player client');
+                continue;
+            }
+            throw err;
+        }
+    }
+    throw lastErr;
+}
+
+function runDownloadOnce(args, platform, { onProgress, onFilename, timeoutMs }) {
+    const cleanupCookies = stageCookieArgs(args, platform);
     return new Promise((resolve, reject) => {
         const proc = spawn(config.ytdlpBin, args, { windowsHide: true });
         let timedOut = false;
@@ -216,11 +333,13 @@ export function runDownload(args, platform, { onProgress, onFilename, timeoutMs 
 
         proc.on('error', (err) => {
             clearTimeout(timer);
+            cleanupCookies();
             reject(Errors.Internal(`yt-dlp spawn error: ${err.message}`));
         });
 
         proc.on('close', (code) => {
             clearTimeout(timer);
+            cleanupCookies();
             if (timedOut) return reject(Errors.DownloadFailed('yt-dlp timed out'));
             if (code !== 0 && code !== null) {
                 // Include stderr in the error message for debugging
