@@ -20,11 +20,21 @@ export const transcribeMedia = wrapAsync(async (req, res) => {
     const platform = detected ? detected.platform : 'generic';
 
     let title;
+    let duration = null;
     try {
         const info = await fetchInfo(url, platform);
         title = info.title;
+        if (Number.isFinite(info.duration)) duration = info.duration;
     } catch {
         title = 'audio';
+    }
+
+    // Fail fast: Groq caps audio at 25MB (~20 min of m4a). Reject doomed
+    // jobs here instead of burning queue time + bandwidth first.
+    if (duration && duration * 20000 > 25 * 1024 * 1024) {
+        throw Errors.ValidationError(
+            `This video is about ${Math.round(duration / 60)} minutes long — its audio would exceed Groq's 25MB transcription limit. Try a video under ~20 minutes.`,
+        );
     }
 
     const job = jobStore.create({
