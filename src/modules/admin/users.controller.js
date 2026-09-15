@@ -165,7 +165,29 @@ export const adminResetPassword = wrapAsync(async (req, res) => {
   res.json({ success: true, data: { message: `Reset code sent to ${user.email}` } });
 });
 
+/** POST /api/admin/users/:id/revoke-sessions — wipe sessions + revoke API keys. */
+export const revokeUserSessions = wrapAsync(async (req, res) => {
+  const db = getDb();
+  const userId = toObjectId(req.params.id);
+  const user = await db.collection('users').findOne({ _id: userId });
+  if (!user) throw Errors.NotFound('User not found');
+  const [sessions, keys] = await Promise.all([
+    db.collection('user_sessions').deleteMany({ user_id: user._id }),
+    db.collection('api_keys').updateMany({ user_id: user._id }, { $set: { revoked: true } }),
+  ]);
+  await logAdminAction({
+    admin: req.admin,
+    action: 'user.revoke_sessions',
+    target: user.email,
+    detail: { sessions_revoked: sessions.deletedCount || 0, keys_revoked: keys.modifiedCount || 0 },
+  });
+  res.json({
+    success: true,
+    data: { sessions_revoked: sessions.deletedCount || 0, keys_revoked: keys.modifiedCount || 0 },
+  });
+});
+
 /** Re-exported for the overview (keeps shapes consistent). */
 export { adminUserShape };
 
-export default { adminListUsers, adminGetUser, adminUpdateUser, adminDeleteUser, adminResetPassword };
+export default { adminListUsers, adminGetUser, adminUpdateUser, adminDeleteUser, adminResetPassword, revokeUserSessions };

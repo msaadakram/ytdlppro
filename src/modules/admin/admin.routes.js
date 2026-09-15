@@ -9,7 +9,16 @@ import {
   adminUpdateUser,
   adminDeleteUser,
   adminResetPassword,
+  revokeUserSessions,
 } from './users.controller.js';
+import {
+  getSystem,
+  runCleanupNow,
+  listJobs,
+  clearJobs,
+  listAudit,
+  listInvoices,
+} from './system.controller.js';
 import { adminBroadcast, adminListBroadcasts } from './notices.controller.js';
 import { adminOverview } from './stats.controller.js';
 import {
@@ -42,12 +51,21 @@ router.post('/btc/invoices/:id/confirm', requireAuth, infoLimiter, adminConfirmB
 // Overview dashboard
 router.get('/overview', requireAuth, adminOverview);
 
+// System, jobs, audit, invoices
+router.get('/system', requireAuth, getSystem);
+router.post('/system/cleanup', requireAuth, infoLimiter, runCleanupNow);
+router.get('/jobs', requireAuth, listJobs);
+router.delete('/jobs', requireAuth, clearJobs);
+router.get('/audit', requireAuth, listAudit);
+router.get('/invoices', requireAuth, listInvoices);
+
 // Users
 router.get('/users', requireAuth, adminListUsers);
 router.get('/users/:id', requireAuth, adminGetUser);
 router.post('/users/:id', requireAuth, validate(adminUserPatchSchema), adminUpdateUser);
 router.delete('/users/:id', requireAuth, adminDeleteUser);
 router.post('/users/:id/reset-password', requireAuth, infoLimiter, adminResetPassword);
+router.post('/users/:id/revoke-sessions', requireAuth, infoLimiter, revokeUserSessions);
 
 // Broadcast notices to users
 router.post('/notifications/broadcast', requireAuth, infoLimiter, validate(broadcastSchema), adminBroadcast);
