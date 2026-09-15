@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { login, logout, getMe, changePassword } from './admin.controller.js';
-import { listCookies, getCookie, upsertCookie, deleteCookie, testCookie } from './cookies.controller.js';
+import { listCookies, getCookie, upsertCookie, deleteCookie, startCookieTest, getCookieTest } from './cookies.controller.js';
 import { testMail } from './mail.controller.js';
 import { adminListBtcInvoices, adminConfirmBtcInvoice } from '../billing/btc.controller.js';
 import {
@@ -20,7 +20,7 @@ import {
   listInvoices,
 } from './system.controller.js';
 import { adminBroadcast, adminListBroadcasts } from './notices.controller.js';
-import { testYoutubeAsUser } from './test.controller.js';
+import { testYoutubeAsUser, getYoutubeTest } from './test.controller.js';
 import { adminOverview } from './stats.controller.js';
 import {
   listContactMessages,
@@ -45,8 +45,10 @@ router.post('/change-password', requireAuth, validate(changePasswordSchema), cha
 // Mail deliverability probe (returns Resend's exact result for diagnosis)
 router.post('/mail/test', requireAuth, infoLimiter, validate(mailTestSchema), testMail);
 
-// YouTube dry-run in a specific user's context (info-only, quota untouched)
+// YouTube dry-run in a specific user's context (async: start + poll,
+// extraction outlives the 10s serverless cap)
 router.post('/test/youtube', requireAuth, infoLimiter, validate(testYoutubeSchema), testYoutubeAsUser);
+router.get('/test/:id', requireAuth, getYoutubeTest);
 
 // BTC invoices (disputes, underpayments, manual approval)
 router.get('/btc/invoices', requireAuth, adminListBtcInvoices);
@@ -82,11 +84,12 @@ router.post('/contact/messages/:id/replied', requireAuth, validate(repliedSchema
 router.delete('/contact/messages/:id', requireAuth, deleteContactMessage);
 router.get('/contact/newsletter/subscribers', requireAuth, listNewsletterSubscribers);
 
-// Cookies
+// Cookies (test is async: start + poll — extraction outlives the 10s cap)
 router.get('/cookies', requireAuth, listCookies);
+router.get('/cookies/test/:id', requireAuth, getCookieTest);
 router.get('/cookies/:platform', requireAuth, getCookie);
 router.post('/cookies', requireAuth, validate(cookieSchema), upsertCookie);
 router.delete('/cookies/:platform', requireAuth, deleteCookie);
-router.get('/cookies/:platform/test', requireAuth, infoLimiter, testCookie);
+router.post('/cookies/:platform/test', requireAuth, infoLimiter, startCookieTest);
 
 export default router;

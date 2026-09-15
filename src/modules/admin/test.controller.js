@@ -6,6 +6,7 @@ import { Errors } from '../../utils/HttpError.js';
 import { fetchInfo } from '../../core/ytdlp.js';
 import { cookieStore } from '../../core/cookieStore.js';
 import { quotaState } from '../../middlewares/quota.js';
+import { startTask, getTask, publicTask } from './tasks.js';
 import { logAdminAction } from './audit.js';
 
 /**
@@ -24,12 +25,14 @@ function cookieSource() {
 }
 
 /**
- * POST /api/admin/test/youtube { user_id, url }
- * Dry-run the EXACT extraction a user gets (same fetchInfo + platform
- * cookies + proxy + player-client fallbacks), but in the admin's hands:
- *  - info-only: no job created, nothing downloaded, NOT counted against
- *    the user's quota (quota snapshot is shown read-only for diagnosis).
- *  - 45s extractor budget so the response lands before the 50s proxy cut.
+ * POST /api/admin/test/youtube { user_id, url } — start a YouTube dry-run
+ * in the background (202 { test_id }). Extraction can exceed Vercel's 10s
+ * function cap, so the frontend polls GET /api/admin/test/:id instead of
+ * waiting on one long request (previously a Cloudflare 504).
+ *
+ * Info-only: no job created, nothing downloaded, NOT counted against the
+ * user's quota (quota snapshot is read-only for diagnosis). 45s extractor
+ * budget inside the background task.
  */
 export const testYoutubeAsUser = wrapAsync(async (req, res) => {
   const db = getDb();
@@ -44,37 +47,34 @@ export const testYoutubeAsUser = wrapAsync(async (req, res) => {
   const user = await db.collection('users').findOne({ _id: userOid });
   if (!user) throw Errors.NotFound('User not found');
 
-  const quota = await quotaState(db, user._id.toString()).catch(() => null);
-
-  const started = Date.now();
-  let result;
-  try {
-    const info = await fetchInfo(url, 'youtube', { timeoutMs: 45000 });
-    const formats = Array.isArray(info.formats) ? info.formats : [];
-    result = {
-      ok: true,
-      title: info.title || null,
-      id: info.id || null,
-      duration: info.duration ?? null,
-      uploader: info.uploader || info.channel || null,
-      formats_count: formats.length,
-      extractor: info.extractor_key || null,
-    };
-  } catch (err) {
-    result = { ok: false, error: err.message || String(err), code: err.code || null };
-  }
-  const elapsed_ms = Date.now() - started;
-
-  await logAdminAction({
-    admin: req.admin,
-    action: 'test.youtube',
-    target: user.email,
-    detail: { url, ok: result.ok },
-  });
-
-  res.json({
-    success: true,
-    data: {
+  const admin = req.admin;
+  const id = startTask(async () => {
+    const quota = await quotaState(db, user._id.toString()).catch(() => null);
+    const started = Date.now();
+    let result;
+    try {
+      const info = await fetchInfo(url, 'youtube', { timeoutMs: 45000 });
+      const formats = Array.isArray(info.formats) ? info.formats : [];
+      result = {
+        ok: true,
+        title: info.title || null,
+        id: info.id || null,
+        duration: info.duration ?? null,
+        uploader: info.uploader || info.channel || null,
+        formats_count: formats.length,
+        extractor: info.extractor_key || null,
+      };
+    } catch (err) {
+      result = { ok: false, error: err.message || String(err), code: err.code || null };
+    }
+    const elapsed_ms = Date.now() - started;
+    await logAdminAction({
+      admin,
+      action: 'test.youtube',
+      target: user.email,
+      detail: { url, ok: result.ok },
+    });
+    return {
       user: {
         id: user._id.toString(),
         email: user.email,
@@ -90,8 +90,17 @@ export const testYoutubeAsUser = wrapAsync(async (req, res) => {
         proxy: Boolean(config.ytdlpProxy),
       },
       note: 'Info-only dry run: same extraction path as the user, not counted against quota, no job created.',
-    },
+    };
   });
+
+  res.status(202).json({ success: true, data: { test_id: id } });
 });
 
-export default { testYoutubeAsUser };
+/** GET /api/admin/test/:id — poll a running/finished YouTube dry-run. */
+export const getYoutubeTest = wrapAsync(async (req, res) => {
+  const t = getTask(req.params.id);
+  if (!t) throw Errors.NotFound('Test not found or expired');
+  res.json({ success: true, data: publicTask(t) });
+});
+
+export default { testYoutubeAsUser, getYoutubeTest };

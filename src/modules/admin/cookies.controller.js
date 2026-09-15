@@ -6,6 +6,7 @@ import { fetchInfo } from '../../core/ytdlp.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { Errors } from '../../utils/HttpError.js';
 import { ROOT_DIR } from '../../config/index.js';
+import { startTask, getTask, publicTask } from './tasks.js';
 import logger from '../../utils/logger.js';
 
 const COOKIE_DIR = path.resolve(ROOT_DIR, 'data', 'cookies');
@@ -83,31 +84,38 @@ export const deleteCookie = wrapAsync(async (req, res) => {
   res.json({ success: true, data: { platform, deleted: true } });
 });
 
-export const testCookie = wrapAsync(async (req, res) => {
+/**
+ * POST /api/admin/cookies/:platform/test — start a cookie check in the
+ * background (202 { test_id }). Extraction can exceed Vercel's 10s function
+ * cap, so the frontend polls GET /api/admin/cookies/test/:id instead of
+ * waiting on one long request (previously a Cloudflare 504).
+ */
+export const startCookieTest = wrapAsync(async (req, res) => {
   const { platform } = req.params;
   const testUrl = TEST_URLS[platform];
   if (!testUrl) {
     throw Errors.BadRequest(`No test URL configured for platform: ${platform}`);
   }
-
-  try {
-    const info = await fetchInfo(testUrl, platform, { timeoutMs: 30000 });
-    res.json({
-      success: true,
-      data: {
+  const id = startTask(async () => {
+    try {
+      const info = await fetchInfo(testUrl, platform, { timeoutMs: 30000 });
+      return {
+        ok: true,
         title: info.title,
         duration: info.duration,
         uploader: info.uploader || info.channel || null,
         platform,
-      },
-    });
-  } catch (err) {
-    res.json({
-      success: false,
-      error: {
-        code: 'COOKIE_TEST_FAILED',
-        message: `Cookie test failed for ${platform}: ${err.message}`,
-      },
-    });
-  }
+      };
+    } catch (err) {
+      return { ok: false, error: `Cookie test failed for ${platform}: ${err.message}`, platform };
+    }
+  });
+  res.status(202).json({ success: true, data: { test_id: id } });
+});
+
+/** GET /api/admin/cookies/test/:id — poll a running/finished cookie test. */
+export const getCookieTest = wrapAsync(async (req, res) => {
+  const t = getTask(req.params.id);
+  if (!t) throw Errors.NotFound('Test not found or expired');
+  res.json({ success: true, data: publicTask(t) });
 });
