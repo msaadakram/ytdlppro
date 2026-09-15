@@ -1,4 +1,5 @@
 import { fetchInfo } from '../../core/ytdlp.js';
+import { toEmbedUrl } from './vimeo.utils.js';
 import { downloadVideo, downloadAudio } from '../../core/download.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
@@ -31,7 +32,7 @@ function mapFormat(f) {
 /* ─── handlers ─── */
 
 export const getVimeoInfo = wrapAsync(async (req, res) => {
-    const { url } = req.validated;
+    const url = toEmbedUrl(req.validated.url);
     const info = await fetchInfo(url, 'vimeo');
 
     const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
@@ -63,7 +64,8 @@ export const getVimeoInfo = wrapAsync(async (req, res) => {
 });
 
 export const downloadVimeoVideo = wrapAsync(async (req, res) => {
-    const { url, formatId, quality, container } = req.validated;
+    const { formatId, quality, container } = req.validated;
+    const url = toEmbedUrl(req.validated.url);
 
     let title;
     try {
@@ -89,7 +91,8 @@ export const downloadVimeoVideo = wrapAsync(async (req, res) => {
 });
 
 export const downloadVimeoAudio = wrapAsync(async (req, res) => {
-    const { url, format, quality } = req.validated;
+    const { format, quality } = req.validated;
+    const url = toEmbedUrl(req.validated.url);
 
     let title;
     try {

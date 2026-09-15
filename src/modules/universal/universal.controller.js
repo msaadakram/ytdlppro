@@ -4,6 +4,7 @@ import { transcribeAudio } from '../../core/transcription.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
 import { detectPlatform } from '../../utils/platformDetector.js';
+import { toEmbedUrl } from '../vimeo/vimeo.utils.js';
 import { formatBytes, formatDuration } from '../../utils/format.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
@@ -36,10 +37,10 @@ function mapFormat(f) {
  * Accept any URL, auto-detect platform, and return metadata + organised format lists.
  */
 export const getUniversalInfo = wrapAsync(async (req, res) => {
-  const { url } = req.validated;
-
-  const detected = detectPlatform(url);
+  const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
+  // Vimeo watch URLs 401 anonymously; the embed form still extracts.
+  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
   const info = await fetchInfo(url, platform);
   const formats = Array.isArray(info.formats) ? info.formats : [];
@@ -98,10 +99,11 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
  * Accept any URL, auto-detect platform, enqueue a video download.
  */
 export const downloadUniversalVideo = wrapAsync(async (req, res) => {
-  const { url, format_id, quality, container } = req.validated;
+  const { format_id, quality, container } = req.validated;
 
-  const detected = detectPlatform(url);
+  const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
+  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
   let title;
   try {
@@ -147,10 +149,11 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
  * Accept any URL, auto-detect platform, enqueue an audio download.
  */
 export const downloadUniversalAudio = wrapAsync(async (req, res) => {
-  const { url, format, quality } = req.validated;
+  const { format, quality } = req.validated;
 
-  const detected = detectPlatform(url);
+  const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
+  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
   let title;
   try {
@@ -196,10 +199,11 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
  * Downloads audio from the video, transcribes with Groq Whisper, returns transcript.
  */
 export const transcribeUniversal = wrapAsync(async (req, res) => {
-  const { url, format, language } = req.validated;
+  const { format, language } = req.validated;
 
-  const detected = detectPlatform(url);
+  const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
+  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
   let title;
   try {
