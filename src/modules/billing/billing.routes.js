@@ -10,6 +10,7 @@ import {
 import {
   getBtcRate,
   createBtcInvoice,
+  switchBtcInvoice,
   getPendingBtcInvoice,
   getBtcInvoice,
   cancelBtcInvoice,
@@ -31,6 +32,8 @@ router.post('/portal', requireUser, createPortal);
 // Bitcoin rail (primary)
 router.get('/btc/rate', getBtcRate);
 router.post('/btc/invoice', requireUser, infoLimiter, validate(btcInvoiceSchema), createBtcInvoice);
+// Atomic switch must come BEFORE /btc/invoice/:id so "switch" is never parsed as an id.
+router.post('/btc/invoice/switch', requireUser, infoLimiter, validate(btcInvoiceSchema), switchBtcInvoice);
 router.get('/btc/pending', requireUser, getPendingBtcInvoice);
 router.get('/btc/invoice/:id', requireUser, getBtcInvoice);
 router.post('/btc/invoice/:id/cancel', requireUser, cancelBtcInvoice);

@@ -56,9 +56,10 @@ export async function getBtcUsdRate() {
   if (rateCache.usd > 0 && now - rateCache.at < rateCacheMs()) {
     return { usd: rateCache.usd, source: rateCache.source, cached: true };
   }
-  // 1) mempool.space (free, no key)
+  // 1) mempool.space (free, no key) — short timeout so invoice creation
+  // never blocks long enough to trip the serverless proxy (50s → 502).
   try {
-    const res = await fetch(`${MEMPOOL}/v1/prices`, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`${MEMPOOL}/v1/prices`, { signal: AbortSignal.timeout(6000) });
     const body = await res.json().catch(() => ({}));
     if (res.ok && Number(body?.USD) > 0) {
       rateCache.usd = Number(body.USD);
@@ -73,7 +74,7 @@ export async function getBtcUsdRate() {
   try {
     const res = await fetch(
       'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd',
-      { signal: AbortSignal.timeout(8000) },
+      { signal: AbortSignal.timeout(6000) },
     );
     const body = await res.json().catch(() => ({}));
     if (res.ok && Number(body?.bitcoin?.usd) > 0) {
@@ -92,7 +93,7 @@ export async function getBtcUsdRate() {
   throw Errors.ServiceUnavailable('BTC price is unavailable right now. Try again shortly.');
 }
 
-async function fetchJson(url, timeoutMs = 10000) {
+async function fetchJson(url, timeoutMs = 6000) {
   const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -152,29 +153,67 @@ function invoiceNumber() {
 }
 
 /**
- * Create (or reuse) a pending invoice. Before issuing, settles the user's
- * open invoices — a late payment credits automatically instead of letting
- * the user pay twice.
+ * Create (or reuse) a pending invoice. Fast-path first so the common
+ * switch-plan flow never trips the serverless proxy (50s → HTTP 502):
+ *  - live pending with SAME plan/period → return immediately (no chain scan).
+ *  - live pending with DIFFERENT plan/period → cancel inline, then issue new.
+ * Only actionable invoices (pending past-expiry, confirming, underpaid) are
+ * settled synchronously (parallel, capped, shared scan cache). Expired history
+ * is settled in the background so creation stays <10s even when mempool is slow.
+ * A late payment still credits on the next poll/pending check.
  */
 export async function createInvoice(db, user, planId = 'pro', period = 'month') {
   if (!PAID_PLANS.includes(planId)) throw Errors.BadRequest('Plan is not purchasable');
   const col = db.collection('btc_invoices');
-  const open = await col
-    .find({ user_id: user._id, status: { $in: ['pending', 'confirming', 'underpaid', 'expired'] } })
+  const t0 = Date.now();
+
+  // 1) Fast-path: is there a live pending invoice?
+  let live = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
+  if (live) {
+    if (live.plan === planId && live.period === period) {
+      // Same selection — return instantly. The 12s poller refreshes chain state.
+      return live;
+    }
+    // Mismatched — user switched plan/period (e.g. $3 monthly → $9).
+    // Cancel inline so a single POST replaces the invoice (no 2-request race).
+    await col.updateOne({ _id: live._id, status: 'pending' }, { $set: { status: 'cancelled' } });
+    logger.info({ userId: user._id.toString(), cancelled: live.number, want: `${planId}/${period}` }, 'btc: switch cancelled mismatched pending');
+    live = null;
+  }
+
+  // 2) Settle actionable invoices synchronously (capped, parallel).
+  // Pending past-expiry + confirming + underpaid can still become confirmed —
+  // check them now so a paid user isn't asked to pay twice. Expired history
+  // is handled in the background below.
+  const actionable = await col
+    .find({ user_id: user._id, status: { $in: ['pending', 'confirming', 'underpaid'] } })
     .sort({ created_at: -1 })
+    .limit(10)
     .toArray();
-  // Settle in parallel (shared 20s chain-scan cache dedupes the network
-  // work): sequential scans made invoice creation slow enough to trip
-  // serverless proxy timeouts (HTTP 502) on the switch-plan flow.
-  const settled = await Promise.allSettled(open.map((o) => refreshInvoice(db, o)));
-  for (const r of settled) {
-    if (r.status === 'fulfilled' && r.value?.status === 'confirmed') return r.value;
-    if (r.status === 'rejected') {
-      logger.warn({ err: r.reason?.message }, 'btc: settle check failed');
+  if (actionable.length) {
+    const settled = await Promise.allSettled(actionable.map((o) => refreshInvoice(db, o)));
+    for (const r of settled) {
+      if (r.status === 'fulfilled' && r.value?.status === 'confirmed') return r.value;
+      if (r.status === 'rejected') {
+        logger.warn({ err: r.reason?.message }, 'btc: settle check failed');
+      }
+    }
+    // A parallel switch may have created a live pending while we scanned.
+    const raced = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
+    if (raced) {
+      if (raced.plan === planId && raced.period === period) return raced;
+      await col.updateOne({ _id: raced._id, status: 'pending' }, { $set: { status: 'cancelled' } });
     }
   }
-  const pending = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
-  if (pending) return pending;
+
+  // 3) Settle recent expired history in the background (never blocks the proxy).
+  // Late payments to a recently-expired invoice still auto-confirm here.
+  setImmediate(() => {
+    col.find({ user_id: user._id, status: 'expired', created_at: { $gte: new Date(Date.now() - 7 * 864e5) } })
+      .sort({ created_at: -1 }).limit(10).toArray()
+      .then((rows) => Promise.allSettled(rows.map((o) => refreshInvoice(db, o).catch(() => null))))
+      .catch(() => {});
+  });
 
   const usd = invoiceUsd(planId, period);
   const { usd: rate } = await getBtcUsdRate();
@@ -209,14 +248,71 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
     await col.insertOne(doc);
   } catch (err) {
     // Parallel double-submit: the other request's pending invoice won.
+    // Return it only if it matches; otherwise cancel it and retry once so the
+    // user never gets stuck with the wrong plan after a 502 retry.
     if (err?.code === 11000) {
       const winner = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
-      if (winner) return winner;
+      if (winner) {
+        if (winner.plan === planId && winner.period === period) return winner;
+        await col.updateOne({ _id: winner._id, status: 'pending' }, { $set: { status: 'cancelled' } });
+        try {
+          const retryNow = new Date();
+          const retryDoc = {
+            user_id: user._id,
+            number: invoiceNumber(),
+            plan: planId,
+            period,
+            usd_amount: usd,
+            rate_usd: rate,
+            sats,
+            btc_amount: satsToBtc(sats),
+            address: config.btcAddress,
+            status: 'pending',
+            txid: null,
+            received_sats: 0,
+            confirmations: 0,
+            expires_at: new Date(retryNow.getTime() + config.btcInvoiceMinutes * 60 * 1000),
+            created_at: retryNow,
+            last_checked_at: null,
+            confirmed_at: null,
+          };
+          await col.insertOne(retryDoc);
+          return retryDoc;
+        } catch (retryErr) {
+          if (retryErr?.code === 11000) {
+            const winner2 = await col.findOne({ user_id: user._id, status: 'pending', expires_at: { $gt: new Date() } });
+            if (winner2) return winner2;
+          }
+          throw retryErr;
+        }
+      }
     }
     throw err;
   }
-  logger.info({ userId: user._id.toString(), number: doc.number, sats, usd }, 'btc: invoice created');
+  logger.info({ userId: user._id.toString(), number: doc.number, sats, usd, ms: Date.now() - t0 }, 'btc: invoice created');
   return doc;
+}
+
+/**
+ * Atomic plan/period switch: cancel the live pending (if mismatched) and issue
+ * the newly selected invoice in ONE backend call. The frontend should prefer
+ * this over cancel+create (two round trips = double chain scans = 502 risk).
+ * Confirming/underpaid invoices are LOCKED (funds may already be on the way) —
+ * switching there throws 400 so the user waits or contacts support.
+ */
+export async function switchInvoice(db, user, planId = 'pro', period = 'month') {
+  if (!PAID_PLANS.includes(planId)) throw Errors.BadRequest('Plan is not purchasable');
+  const col = db.collection('btc_invoices');
+  const live = await col.findOne({ user_id: user._id, status: { $in: ['pending', 'confirming', 'underpaid'] } }, { sort: { created_at: -1 } });
+  if (live && (live.status === 'confirming' || live.status === 'underpaid')) {
+    // Refresh once so the error reflects live chain state, then lock.
+    const fresh = await refreshInvoice(db, live).catch(() => live);
+    if (fresh.status === 'confirming' || fresh.status === 'underpaid') {
+      throw Errors.BadRequest(`Payment already detected (${fresh.status}). Wait for confirmation or contact support — switching now could strand funds.`);
+    }
+  }
+  // createInvoice handles fast-path reuse + inline cancel + capped settle.
+  return createInvoice(db, user, planId, period);
 }
 
 /**

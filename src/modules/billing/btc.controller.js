@@ -5,6 +5,7 @@ import { Errors } from '../../utils/HttpError.js';
 import {
   getBtcUsdRate,
   createInvoice,
+  switchInvoice,
   refreshInvoice,
   confirmInvoice,
   satsToBtc,
@@ -73,6 +74,16 @@ export const createBtcInvoice = wrapAsync(async (req, res) => {
   const user = await db.collection('users').findOne({ _id: new ObjectId(req.user.id) });
   if (!user) throw Errors.Unauthorized('Authentication required');
   const inv = await createInvoice(db, user, plan, period);
+  res.status(201).json({ success: true, data: { invoice: publicBtcInvoice(inv) } });
+});
+
+/** POST /api/billing/btc/invoice/switch — atomic plan/period switch (one call, no 502 stacking). */
+export const switchBtcInvoice = wrapAsync(async (req, res) => {
+  const db = getDb();
+  const { plan, period } = req.validated;
+  const user = await db.collection('users').findOne({ _id: new ObjectId(req.user.id) });
+  if (!user) throw Errors.Unauthorized('Authentication required');
+  const inv = await switchInvoice(db, user, plan, period);
   res.status(201).json({ success: true, data: { invoice: publicBtcInvoice(inv) } });
 });
 
