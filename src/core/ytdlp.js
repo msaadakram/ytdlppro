@@ -100,6 +100,15 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
 const YT_CLIENT_FALLBACKS = ['android,web', 'android', 'web'];
 
 /**
+ * True when a failure means "no usable format with this selector" (retryable
+ * with a broader selector, e.g. `best`). Different clients/platforms expose
+ * different format lists — e.g. split-only DASH on Vimeo, Shorts variants.
+ */
+export function isFormatUnavailableError(msg) {
+    return /requested format is not available|no video formats found|no formats found|formats? (are )?unavailable|unable to extract.*formats?/i.test(String(msg || ''));
+}
+
+/**
  * True when a YouTube failure is worth retrying with another player client:
  * bot challenges AND "format not available" style errors. Different clients
  * get different streamingData — e.g. Shorts that yield no formats on one
@@ -108,7 +117,7 @@ const YT_CLIENT_FALLBACKS = ['android,web', 'android', 'web'];
 function isRetryableClientError(msg) {
     const m = String(msg || '');
     if (/not a bot|sign in to confirm|confirm you['’]re not a bot|po_token|player response|nsig| completes? (the )?challenge/i.test(m)) return true;
-    return /requested format is not available|no video formats found|no formats found|formats? (are )?unavailable|unable to extract.*formats?/i.test(m);
+    return isFormatUnavailableError(m);
 }
 
 function sleepArgs(platform) {

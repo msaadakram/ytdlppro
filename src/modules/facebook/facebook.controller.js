@@ -3,6 +3,7 @@ import { downloadVideo, downloadAudio } from '../../core/download.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
 import { formatBytes, formatDuration } from '../../utils/format.js';
+import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
 
 /* ─── helpers ─── */
@@ -32,7 +33,16 @@ function mapFormat(f) {
 
 export const getFacebookInfo = wrapAsync(async (req, res) => {
     const { url } = req.validated;
-    const info = await fetchInfo(url, 'facebook');
+    let info;
+    try {
+        info = await fetchInfo(url, 'facebook');
+    } catch (err) {
+        // Facebook serves login-wall HTML to datacenter IPs, which surfaces
+        // as parse/format errors. Point at the fix instead of raw output.
+        throw Errors.DownloadFailed(
+            `${err.message || 'Facebook extraction failed.'} Tip: Facebook usually requires a logged-in session — add account cookies via Admin → Platform Cookies → Facebook, then retry.`,
+        );
+    }
 
     const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
     const isAudio = (f) => f.acodec && f.acodec !== 'none';

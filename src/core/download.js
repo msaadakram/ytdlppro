@@ -6,7 +6,7 @@ import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
 import { sanitizeFilename, formatBytes } from '../utils/format.js';
-import { runDownload } from './ytdlp.js';
+import { runDownload, isFormatUnavailableError } from './ytdlp.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
 
@@ -102,20 +102,36 @@ export async function downloadVideo(job) {
             ? formatId.trim()
             : buildVideoFormat(quality);
 
-    const args = [
-        '--no-warnings',
-        '--no-playlist',
-        '--newline',
-        '--no-mtime',
-        '-o', outTpl,
-        '-f', format,
-        '--merge-output-format', container || 'mp4',
-        '--max-filesize', String(config.maxFileSize),
-        url,
-    ];
-    maybeFfmpegLocation(args);
+    const buildArgs = (sel) => {
+        const a = [
+            '--no-warnings',
+            '--no-playlist',
+            '--newline',
+            '--no-mtime',
+            '-o', outTpl,
+            '-f', sel,
+            '--merge-output-format', container || 'mp4',
+            '--max-filesize', String(config.maxFileSize),
+            url,
+        ];
+        maybeFfmpegLocation(a);
+        return a;
+    };
 
-    return runDownloadTask(job, args, { type: 'video' });
+    try {
+        return await runDownloadTask(job, buildArgs(format), { type: 'video' });
+    } catch (err) {
+        // The requested selector exists in info but yields nothing at fetch
+        // time (split-only manifests, Shorts variants, geo-rotated CDNs…).
+        // One retry with the broadest selector before failing the job —
+        // this same class of failure hits every platform, not just the one
+        // the user picked the format from.
+        if (format !== 'bestvideo*+bestaudio/best' && isFormatUnavailableError(err.message)) {
+            logger.warn({ jobId: job.id, format, err: err.message }, 'video format unavailable; retrying with best');
+            return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best'), { type: 'video' });
+        }
+        throw err;
+    }
 }
 
 /**
@@ -127,30 +143,45 @@ export async function downloadAudio(job) {
     if (!AUDIO_EXTS.includes(fmt)) throw Errors.ValidationError(`Unsupported audio format: ${fmt}`);
 
     const outTpl = outTemplate(job.id, fmt);
-    const args = [
-        '--no-warnings',
-        '--no-playlist',
-        '--newline',
-        '--no-mtime',
-        '-o', outTpl,
-        '-x', // extract audio
-        '--audio-format', fmt,
-        '--audio-quality', '0',
-        '--max-filesize', String(config.maxFileSize),
-        url,
-    ];
-    maybeFfmpegLocation(args);
+    const buildArgs = (withBitrate) => {
+        const a = [
+            '--no-warnings',
+            '--no-playlist',
+            '--newline',
+            '--no-mtime',
+            '-o', outTpl,
+            '-x', // extract audio
+            '--audio-format', fmt,
+            '--audio-quality', '0',
+            '--max-filesize', String(config.maxFileSize),
+            url,
+        ];
+        maybeFfmpegLocation(a);
 
-    // Use postprocessor args to set bitrate for lossy formats
-    const q = parseInt(quality || '320', 10);
-    if (['mp3', 'm4a', 'aac'].includes(fmt)) {
-        const br = AUDIO_BITRATES[fmt]?.[q] || `${q}K`;
-        args.push('--postprocessor-args', `ffmpeg:-b:a ${br}`);
-    } else if (fmt === 'opus') {
-        args.push('--postprocessor-args', `ffmpeg:-b:a ${Math.min(q, 256)}K`);
+        // Use postprocessor args to set bitrate for lossy formats
+        if (withBitrate) {
+            const q = parseInt(quality || '320', 10);
+            if (['mp3', 'm4a', 'aac'].includes(fmt)) {
+                const br = AUDIO_BITRATES[fmt]?.[q] || `${q}K`;
+                a.push('--postprocessor-args', `ffmpeg:-b:a ${br}`);
+            } else if (fmt === 'opus') {
+                a.push('--postprocessor-args', `ffmpeg:-b:a ${Math.min(q, 256)}K`);
+            }
+        }
+        return a;
+    };
+
+    try {
+        return await runDownloadTask(job, buildArgs(true), { type: 'audio' });
+    } catch (err) {
+        // Same fallback class as video: a failing postprocessor/bitrate
+        // combo gets one plain retry before the job fails.
+        if (isFormatUnavailableError(err.message)) {
+            logger.warn({ jobId: job.id, err: err.message }, 'audio extract failed; retrying without custom bitrate');
+            return runDownloadTask(job, buildArgs(false), { type: 'audio' });
+        }
+        throw err;
     }
-
-    return runDownloadTask(job, args, { type: 'audio' });
 }
 
 async function runDownloadTask(job, args, { type }) {
