@@ -96,12 +96,19 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
     return args;
 }
 
-/** YouTube player clients to try in order when the bot check fires. */
+/** YouTube player clients to try in order when extraction fails. */
 const YT_CLIENT_FALLBACKS = ['android,web', 'android', 'web'];
 
-/** True when yt-dlp failed with YouTube's bot challenge (retryable with another client). */
-function isBotChallenge(msg) {
-    return /not a bot|sign in to confirm|confirm you['’]re not a bot|po_token|player response|nsig| completes? (the )?challenge/i.test(String(msg || ''));
+/**
+ * True when a YouTube failure is worth retrying with another player client:
+ * bot challenges AND "format not available" style errors. Different clients
+ * get different streamingData — e.g. Shorts that yield no formats on one
+ * client often list full formats on another.
+ */
+function isRetryableClientError(msg) {
+    const m = String(msg || '');
+    if (/not a bot|sign in to confirm|confirm you['’]re not a bot|po_token|player response|nsig| completes? (the )?challenge/i.test(m)) return true;
+    return /requested format is not available|no video formats found|no formats found|formats? (are )?unavailable|unable to extract.*formats?/i.test(m);
 }
 
 function sleepArgs(platform) {
@@ -134,7 +141,7 @@ export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadT
             return info;
         } catch (err) {
             lastErr = err;
-            if (platform === 'youtube' && client !== clients[clients.length - 1] && isBotChallenge(err.message)) {
+            if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
                 logger.warn({ platform, client, err: err.message }, 'bot challenge; retrying with next player client');
                 continue;
             }
@@ -274,7 +281,7 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
             return await runDownloadOnce(args, platform, { onProgress, onFilename, timeoutMs });
         } catch (err) {
             lastErr = err;
-            if (platform === 'youtube' && client !== clients[clients.length - 1] && isBotChallenge(err.message)) {
+            if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
                 logger.warn({ platform, client, err: err.message }, 'download bot challenge; retrying with next player client');
                 continue;
             }
