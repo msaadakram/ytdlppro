@@ -47,6 +47,9 @@ export const getCookie = wrapAsync(async (req, res) => {
 export const upsertCookie = wrapAsync(async (req, res) => {
   const { platform, cookie_data, notes } = req.validated;
 
+  if (!cookie_data.includes('# Netscape')) {
+    logger.warn({ platform }, 'cookie upsert: data lacks Netscape header — yt-dlp may reject it');
+  }
   const db = getDb();
   fs.mkdirSync(COOKIE_DIR, { recursive: true });
   const filePath = path.join(COOKIE_DIR, `${platform}.txt`);

@@ -160,7 +160,7 @@ export const login = wrapAsync(async (req, res) => {
   const user = await db.collection('users').findOne({ email: email.toLowerCase() });
   if (!user) throw Errors.Unauthorized('Invalid email or password');
   if (!user.password_hash) {
-    throw Errors.Unauthorized('This account uses Google Sign-In. Please sign in with Google or set a password in account settings.');
+    throw Errors.Unauthorized('Invalid email or password');
   }
   if (!verifyPassword(password, user.password_hash)) {
     throw Errors.Unauthorized('Invalid email or password');
@@ -243,6 +243,7 @@ export const changePassword = wrapAsync(async (req, res) => {
     user_id: user._id,
     ...(currentToken ? { id: { $ne: currentToken } } : {}),
   });
+  await db.collection('api_keys').updateMany({ user_id: user._id }, { $set: { revoked: true } });
 
   res.json({ success: true, data: { message: 'Password changed' } });
 });
@@ -482,6 +483,7 @@ export const resetPassword = wrapAsync(async (req, res) => {
   );
   // Password changed — every existing session is now suspect.
   await db.collection('user_sessions').deleteMany({ user_id: user._id });
+  await db.collection('api_keys').updateMany({ user_id: user._id }, { $set: { revoked: true } });
   logger.info({ email: normalizedEmail }, 'password reset via email code');
   res.json({ success: true, data: { message: 'Password updated. You can now sign in with your new password.' } });
 });

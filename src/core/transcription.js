@@ -12,6 +12,8 @@ import { recordDownload } from './usage.js';
 
 /**
  * Maximum audio file size for Groq Whisper API (25 MB).
+ * Size is enforced post-extraction in transcribeWithGroq (fail-closed 422);
+ * video/audio downloads enforce config.maxFileSize up-front via --max-filesize.
  * @see https://docs.groq.com/api-reference/audio-transcription
  */
 const GROQ_MAX_AUDIO_BYTES = 25 * 1024 * 1024;

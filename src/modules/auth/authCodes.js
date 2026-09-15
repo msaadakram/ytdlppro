@@ -90,12 +90,20 @@ export async function consumeCode(db, { email, purpose, code }) {
   if (!active) return { ok: false, reason: 'not_found' };
 
   if (hashCode(email, purpose, code) !== active.code_hash) {
-    const attempts = (active.attempts || 0) + 1;
+    // Atomic $inc (not read-then-write): parallel guesses can't both read
+    // attempts=N and write back N+1, which would bypass the attempt budget.
+    // (mongodb v6+ returns the document directly, or null on no match.)
+    const bumped = await col.findOneAndUpdate(
+      { _id: active._id, used: { $ne: true } },
+      { $inc: { attempts: 1 } },
+      { returnDocument: 'after' },
+    );
+    const doc = bumped && bumped._id ? bumped : bumped?.value;
+    const attempts = doc?.attempts ?? (active.attempts || 0) + 1;
     if (attempts >= maxAttempts()) {
       await col.updateOne({ _id: active._id }, { $set: { used: true, used_at: new Date() } });
       return { ok: false, reason: 'attempts_exceeded' };
     }
-    await col.updateOne({ _id: active._id }, { $set: { attempts } });
     return { ok: false, reason: 'bad_code' };
   }
 

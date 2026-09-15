@@ -7,7 +7,8 @@ export const apiLimiter = rateLimit({
   legacyHeaders: false,
   // Health/status checks must not be rate-limited: monitoring/CI calls them
   // frequently and the public status page polls them every 30s.
-  skip: (req) => req.path === '/health' || req.path === '/status',
+  // Match on originalUrl (router-mounted paths lose the prefix in req.path).
+  skip: (req) => (req.originalUrl || req.path || '').includes('/health') || (req.originalUrl || req.path || '').includes('/status'),
   message: {
     success: false,
     error: { code: 'RATE_LIMIT', message: 'Too many requests, please try again later.' },
@@ -85,6 +86,27 @@ export const adminLoginLimiter = rateLimit({
   limit: 15,
   standardHeaders: true,
   legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMIT', message: 'Too many login attempts. Please wait a few minutes and try again.' },
+  },
+});
+
+/**
+ * Login brute-force limiter (POST /auth/login + POST /auth/google).
+ * Keyed by EMAIL (not just IP) so one attacker's guessing doesn't lock out
+ * everyone on the same IP, while still bounding per-account guessing.
+ * Falls back to IP when no email is in the body.
+ */
+export const loginLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    return email ? `email:${email}` : `ip:${req.ip}`;
+  },
   message: {
     success: false,
     error: { code: 'RATE_LIMIT', message: 'Too many login attempts. Please wait a few minutes and try again.' },

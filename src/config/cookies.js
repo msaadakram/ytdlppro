@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { config } from './index.js';
+import { config, ROOT_DIR } from './index.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -11,7 +11,7 @@ import logger from '../utils/logger.js';
  *
  * Priority:
  *   1. COOKIES_FILE env var -> absolute path used as-is.
- *   2. YOUTUBE_COOKIES env var -> base64-decoded, written to tempDir/cookies.txt.
+ *   2. YOUTUBE_COOKIES env var -> base64-decoded, written to data/cookies/youtube.env.txt.
  *   3. cookies.txt in project root (existing fallback).
  *
  * Mutates `config.cookiesFile` so the rest of the app reads the resolved path.
@@ -27,13 +27,15 @@ export function ensureCookiesFile() {
     return;
   }
 
-  // 2. Base64 env var -> materialize to tempDir.
+  // 2. Base64 env var -> materialize to a persistent path (NOT tempDir,
+  // which the cleanup sweeper deletes). Persistent: data/cookies/youtube.env.txt.
   const raw = process.env.YOUTUBE_COOKIES;
   if (raw && raw.trim()) {
     try {
       const decoded = Buffer.from(raw.trim(), 'base64').toString('utf8');
-      fs.mkdirSync(config.tempDir, { recursive: true });
-      const target = path.join(config.tempDir, 'cookies.txt');
+      const cookieDir = path.resolve(ROOT_DIR, 'data', 'cookies');
+      fs.mkdirSync(cookieDir, { recursive: true });
+      const target = path.join(cookieDir, 'youtube.env.txt');
       fs.writeFileSync(target, decoded, { mode: 0o600 });
       config.cookiesFile = target;
       logger.info({ source: 'YOUTUBE_COOKIES', path: target }, 'cookies materialized');

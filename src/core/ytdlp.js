@@ -13,9 +13,11 @@ function injectCookieArgs(args, platform) {
             return;
         }
     }
-    const cookiesFile = config.cookiesFile || (fs.existsSync(config.cookiesFileDefault) ? config.cookiesFileDefault : null);
-    if (cookiesFile) {
-        args.unshift('--cookies', cookiesFile);
+    const cf = config.cookiesFile;
+    if (cf && fs.existsSync(cf)) {
+        args.unshift('--cookies', cf);
+    } else if (config.cookiesFileDefault && fs.existsSync(config.cookiesFileDefault)) {
+        args.unshift('--cookies', config.cookiesFileDefault);
     } else if (config.cookiesFromBrowser) {
         args.unshift('--cookies-from-browser', config.cookiesFromBrowser);
     }
@@ -63,6 +65,8 @@ function runYtdlpJson(args, { timeoutMs }) {
     return new Promise((resolve, reject) => {
         const proc = spawn(config.ytdlpBin, args, { windowsHide: true });
         const stdoutChunks = [];
+        let stdoutBytes = 0;
+        const STDOUT_CAP = 10 * 1024 * 1024; // 10MB cap: stop accumulating beyond this
         const stderrChunks = [];
         let timedOut = false;
 
@@ -71,8 +75,23 @@ function runYtdlpJson(args, { timeoutMs }) {
             proc.kill('SIGKILL');
         }, timeoutMs);
 
-        proc.stdout.on('data', (d) => stdoutChunks.push(d));
-        proc.stderr.on('data', (d) => stderrChunks.push(d));
+        proc.stdout.on('data', (d) => {
+            if (stdoutBytes < STDOUT_CAP) {
+                stdoutChunks.push(d);
+                stdoutBytes += d.length;
+            }
+            // beyond cap: drop (JSON info payloads are small; cap bounds memory)
+        });
+        proc.stderr.on('data', (d) => {
+            stderrChunks.push(d);
+            // keep only the tail: bound memory on verbose builds
+            let total = 0;
+            for (let i = stderrChunks.length - 1; i >= 0; i--) total += stderrChunks[i].length;
+            while (total > 50 * 1024 && stderrChunks.length > 1) {
+                total -= stderrChunks[0].length;
+                stderrChunks.shift();
+            }
+        });
 
         proc.on('error', (err) => {
             clearTimeout(timer);
@@ -179,6 +198,10 @@ export function runDownload(args, platform, { onProgress, onFilename, timeoutMs 
         proc.stderr.on('data', (d) => {
             const text = d.toString();
             stderrBuffer += text;
+            // Truncate to last 50KB to bound memory on verbose builds.
+            if (stderrBuffer.length > 50 * 1024) {
+                stderrBuffer = stderrBuffer.slice(-50 * 1024);
+            }
             // yt-dlp puts progress on stderr in some builds; try parsing too
             for (const line of text.split('\n')) {
                 const trimmed = line.trim();

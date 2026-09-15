@@ -18,7 +18,7 @@ export const changePasswordSchema = z.object({
 
 export const cookieSchema = z.object({
   platform: z.enum(ALL_PLATFORMS),
-  cookie_data: z.string().min(1, 'Cookie data is required'),
+  cookie_data: z.string().min(1, 'Cookie data is required').max(200000, 'Cookie data is too large (max 200KB)'),
   notes: z.string().optional(),
 });
 

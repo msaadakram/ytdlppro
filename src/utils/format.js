@@ -26,7 +26,8 @@ export function formatDuration(sec) {
 }
 
 export function randomToken(len = 6) {
-  return crypto.randomBytes(len).toString('hex').slice(0, len);
+  const n = Math.max(1, Math.floor(Number(len) || 6));
+  return crypto.randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n);
 }
 
 export function safeFilenameForId(title, ext, jobId) {

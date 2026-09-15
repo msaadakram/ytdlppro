@@ -11,7 +11,7 @@ import logger from '../../utils/logger.js';
  *
  * Model — single shared receiving address, exact-amount invoices:
  *  1. `createInvoice` prices the plan in USD, converts at the live BTC rate,
- *     and adds a random 0–999 sat fingerprint so every invoice has a UNIQUE
+ *     and adds a random 0–99999 sat fingerprint so every invoice has a UNIQUE
  *     exact satoshi amount. The user pays exactly that amount inside a
  *     payment window (default 30 min).
  *  2. `refreshInvoice` scans mempool.space for outputs to our address and
@@ -105,11 +105,18 @@ export async function scanAddressTxs(address) {
   if (scanCache.addr === address && now - scanCache.at < SCAN_TTL_MS && scanCache.txs.length) {
     return scanCache.txs;
   }
-  const [confirmed, mempool] = await Promise.all([
+  const [confirmed, mempool, confirmedNext] = await Promise.all([
     fetchJson(`${MEMPOOL}/address/${address}/txs`).catch(() => []),
     fetchJson(`${MEMPOOL}/address/${address}/txs/mempool`).catch(() => []),
+    // Second confirmed page (best-effort pagination — first page alone can
+    // miss the payment on a hot shared address).
+    fetchJson(`${MEMPOOL}/address/${address}/txs/chain/0`).catch(() => []),
   ]);
-  const txs = [...(Array.isArray(mempool) ? mempool : []), ...(Array.isArray(confirmed) ? confirmed : [])];
+  const txs = [
+    ...(Array.isArray(mempool) ? mempool : []),
+    ...(Array.isArray(confirmed) ? confirmed : []),
+    ...(Array.isArray(confirmedNext) ? confirmedNext : []),
+  ];
   scanCache.at = now;
   scanCache.addr = address;
   scanCache.txs = txs;
@@ -218,7 +225,7 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
   const usd = invoiceUsd(planId, period);
   const { usd: rate } = await getBtcUsdRate();
   const baseSats = Math.round((usd / rate) * 1e8);
-  const fingerprint = crypto.randomInt(0, 1000); // unique exact amount per invoice
+  const fingerprint = crypto.randomInt(0, 100000); // 5-digit: unique exact amount per invoice
   const sats = baseSats + fingerprint;
   if (sats < DUST_SATS * 2) throw Errors.Internal('BTC amount below relay minimum');
 
@@ -257,6 +264,10 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
         await col.updateOne({ _id: winner._id, status: 'pending' }, { $set: { status: 'cancelled' } });
         try {
           const retryNow = new Date();
+          // Regenerate the fingerprint so the retry carries a NEW unique
+          // exact amount (reusing sats would collide with the race winner).
+          const retryFingerprint = crypto.randomInt(0, 100000);
+          const retrySats = baseSats + retryFingerprint;
           const retryDoc = {
             user_id: user._id,
             number: invoiceNumber(),
@@ -264,8 +275,8 @@ export async function createInvoice(db, user, planId = 'pro', period = 'month') 
             period,
             usd_amount: usd,
             rate_usd: rate,
-            sats,
-            btc_amount: satsToBtc(sats),
+            sats: retrySats,
+            btc_amount: satsToBtc(retrySats),
             address: config.btcAddress,
             status: 'pending',
             txid: null,
@@ -369,11 +380,34 @@ export async function refreshInvoice(db, inv) {
     }
     update.status = 'confirming';
   } else if (partial) {
-    update.txid = partial.txid;
-    update.received_sats = partial.value;
-    update.confirmations = 0;
-    update.status = 'underpaid';
+    // Underpaid ONLY for a time-correlated near-miss (≥50% of invoice amount
+    // seen within 2h of invoice creation). Anything else is unrelated traffic
+    // (donations, another invoice's payment) and must not hijack this invoice
+    // or lock the switch flow — never claim a foreign txid.
+    const createdMs = new Date(inv.created_at).getTime();
+    const seenMs = txSeenSec(partial.tx) * 1000;
+    const timeCorrelated = seenMs >= createdMs - 120_000 && seenMs - createdMs <= 2 * 3600_000;
+    if (partial.value >= inv.sats * 0.5 && timeCorrelated) {
+      update.txid = partial.txid;
+      update.received_sats = partial.value;
+      update.confirmations = 0;
+      update.status = 'underpaid';
+    } else {
+      update.received_sats = partial.value;
+      update.confirmations = 0;
+      // txid deliberately left unset (null) — do not claim foreign funds.
+      if (now > new Date(inv.expires_at) && inv.status === 'pending') {
+        update.status = 'expired';
+      }
+    }
   } else if (now > new Date(inv.expires_at) && inv.status === 'pending') {
+    update.status = 'expired';
+  }
+  // Escalation: a confirming/underpaid invoice stuck >24h past expiry can
+  // never confirm (funds never arrived) — expire it so the switch lock clears.
+  const effectiveStatus = update.status || inv.status;
+  if ((effectiveStatus === 'confirming' || effectiveStatus === 'underpaid')
+    && now.getTime() - new Date(inv.expires_at).getTime() > 24 * 3600_000) {
     update.status = 'expired';
   }
   await col.updateOne({ _id: inv._id }, { $set: update });
@@ -403,35 +437,54 @@ export async function confirmInvoice(db, invoiceId, extra = {}) {
 
   const user = await db.collection('users').findOne({ _id: inv.user_id });
   if (user) {
+    // Idempotent re-check: a concurrent confirm may have already activated
+    // this exact plan window — extending twice would double-grant time.
+    const freshInv = await col.findOne({ _id: inv._id });
+    if (freshInv && freshInv.status === 'confirmed' && freshInv.confirmed_at
+      && now.getTime() - new Date(freshInv.confirmed_at).getTime() > 5000
+      && user.plan === inv.plan && user.plan_expires_at
+      && new Date(user.plan_expires_at) > now) {
+      return freshInv; // already activated by the race winner
+    }
     const days = invoicePeriodDays(inv.period);
     const cur = user.plan_expires_at ? new Date(user.plan_expires_at) : now;
     const base = cur > now ? cur : now;
     const plan_expires_at = new Date(base.getTime() + days * 864e5);
-    await db.collection('users').updateOne(
-      { _id: user._id },
-      { $set: { plan: inv.plan, plan_expires_at, updated_at: now } },
-    );
-    notifyPlanChanged(inv.user_id.toString(), inv.plan).catch(() => {});
-    await db.collection('invoices').updateOne(
-      { btc_invoice_id: inv._id },
-      {
-        $set: {
-          user_id: inv.user_id,
-          number: inv.number,
-          amount: inv.usd_amount,
-          currency: 'BTC',
-          btc_amount: inv.btc_amount,
-          sats: inv.sats,
-          status: 'Paid',
-          txid: extra.txid || inv.txid || null,
-          period_start: now,
-          period_end: plan_expires_at,
+    // No multi-doc transaction (needs a replica set) — each write is
+    // idempotent (keyed by _id / btc_invoice_id) so a crash mid-way is
+    // repaired by the next refresh/retry.
+    try {
+      await db.collection('users').updateOne(
+        { _id: user._id },
+        { $set: { plan: inv.plan, plan_expires_at, updated_at: now } },
+      );
+      notifyPlanChanged(inv.user_id.toString(), inv.plan).catch(() => {});
+      await db.collection('invoices').updateOne(
+        { btc_invoice_id: inv._id },
+        {
+          $set: {
+            user_id: inv.user_id,
+            number: inv.number,
+            amount: inv.usd_amount,
+            currency: 'BTC',
+            btc_amount: inv.btc_amount,
+            sats: inv.sats,
+            status: 'Paid',
+            txid: extra.txid || inv.txid || null,
+            period_start: now,
+            period_end: plan_expires_at,
+          },
+          $setOnInsert: { created_at: now },
         },
-        $setOnInsert: { created_at: now },
-      },
-      { upsert: true },
-    );
-    logger.info({ userId: user._id.toString(), number: inv.number }, 'btc: plan activated');
+        { upsert: true },
+      );
+      logger.info({ userId: user._id.toString(), number: inv.number }, 'btc: plan activated');
+    } catch (err) {
+      // Invoice is already marked confirmed above; a failed plan write must
+      // be loud (admin can re-confirm — idempotent) rather than silent.
+      logger.error({ err: err.message, invoiceId: inv._id.toString() }, 'btc: plan activation write failed after confirm');
+      throw err;
+    }
   }
   return col.findOne({ _id: inv._id });
 }

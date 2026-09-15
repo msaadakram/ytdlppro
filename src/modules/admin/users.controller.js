@@ -107,7 +107,14 @@ export const adminUpdateUser = wrapAsync(async (req, res) => {
   const set = { updated_at: new Date() };
   if (plan !== undefined) {
     set.plan = plan;
-    set.plan_expires_at = plan === 'free' ? null : user.plan_expires_at || null;
+    if (plan === 'free') {
+      set.plan_expires_at = null;
+    } else if (user.plan_expires_at) {
+      set.plan_expires_at = user.plan_expires_at;
+    } else {
+      // Granting a paid plan with no expiry: default to 30 days from now.
+      set.plan_expires_at = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    }
   }
   if (email_verified !== undefined) set.email_verified = email_verified;
   if (disabled !== undefined) set.disabled = disabled;
@@ -129,7 +136,7 @@ export const adminUpdateUser = wrapAsync(async (req, res) => {
   res.json({ success: true, data: { user: adminUserShape(updated) } });
 });
 
-/** DELETE /api/admin/users/:id — scrub account (sessions, keys, notifications, codes, download rows). Billing history is kept. */
+/** DELETE /api/admin/users/:id — scrub account (sessions, keys, notifications, codes, download + usage rows). Billing history is kept. */
 export const adminDeleteUser = wrapAsync(async (req, res) => {
   const db = getDb();
   const user = await db.collection('users').findOne({ _id: toObjectId(req.params.id) });
@@ -140,6 +147,7 @@ export const adminDeleteUser = wrapAsync(async (req, res) => {
     db.collection('notifications').deleteMany({ user_id: user._id }),
     db.collection('auth_codes').deleteMany({ email: user.email }),
     db.collection('downloads').deleteMany({ user_id: user._id }),
+    db.collection('usage_events').deleteMany({ user_id: user._id }),
     db.collection('users').deleteOne({ _id: user._id }),
   ]);
   await logAdminAction({ admin: req.admin, action: 'user.delete', target: user.email });

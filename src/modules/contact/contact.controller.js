@@ -27,8 +27,8 @@ function toObjectId(id) {
   }
 }
 
-function fingerprint(email, message) {
-  return crypto.createHash('sha256').update(`${email.toLowerCase()}|${message.trim()}`).digest('hex');
+function fingerprint(email, subject, message) {
+  return crypto.createHash('sha256').update(`${email.toLowerCase()}|${subject.trim()}|${message.trim()}`).digest('hex');
 }
 
 /** Best-effort admin email for a new contact message (never breaks submit). */
@@ -68,7 +68,7 @@ export const submitContact = wrapAsync(async (req, res) => {
   }
 
   const normalizedEmail = email.toLowerCase();
-  const fp = fingerprint(normalizedEmail, message);
+  const fp = fingerprint(normalizedEmail, subject, message);
   const recent = await db.collection('contact_messages').findOne({
     fingerprint: fp,
     created_at: { $gt: new Date(Date.now() - 10 * 60 * 1000) },

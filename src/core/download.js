@@ -91,6 +91,11 @@ function outTemplate(jobId, ext) {
  */
 export async function downloadVideo(job) {
     const { url, formatId, quality, container } = job;
+    // formatId is interpolated into yt-dlp `-f` — strict allowlist blocks
+    // shell/flag injection via crafted format strings.
+    if (formatId && formatId.trim() && !/^[A-Za-z0-9_+\/\-\[\]:<>=@~.,*?()| ]+$/.test(formatId.trim())) {
+        throw Errors.ValidationError('Invalid format_id');
+    }
     const outTpl = outTemplate(job.id, container || 'mp4');
     const format =
         formatId && formatId.trim()
@@ -105,6 +110,7 @@ export async function downloadVideo(job) {
         '-o', outTpl,
         '-f', format,
         '--merge-output-format', container || 'mp4',
+        '--max-filesize', String(config.maxFileSize),
         url,
     ];
     maybeFfmpegLocation(args);
@@ -130,6 +136,7 @@ export async function downloadAudio(job) {
         '-x', // extract audio
         '--audio-format', fmt,
         '--audio-quality', '0',
+        '--max-filesize', String(config.maxFileSize),
         url,
     ];
     maybeFfmpegLocation(args);

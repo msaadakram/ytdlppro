@@ -146,7 +146,12 @@ export async function optionalAuth(req, _res, next) {
     req.authMethod = user ? (token.startsWith(API_KEY_PREFIX) ? 'api_key' : 'session') : 'anonymous';
     next();
   } catch (err) {
-    // Never block an anonymous-capable request on auth errors; just de-attribute.
+    // Fail closed when the caller presented credentials: a DB outage must
+    // not silently downgrade an authenticated request to anonymous (that
+    // would bypass per-user quota and attribution). No header → anonymous.
+    if (header && header.startsWith('Bearer ')) {
+      return next(new HttpError(503, 'AUTH_UNAVAILABLE', 'Authentication service is temporarily unavailable. Try again shortly.'));
+    }
     req.user = null;
     req.authMethod = 'anonymous';
     next();

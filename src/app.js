@@ -66,9 +66,14 @@ export function createApp() {
   app.use(
     cors({
       origin: (origin, cb) => {
-        if (!origin || config.allowedOrigins.length === 0 || config.allowedOrigins.includes(origin)) {
+        // Fail closed in production: an empty allowlist must deny
+        // cross-origin requests (fail-open here = any site can call the API).
+        if (!origin) return cb(null, true); // same-origin / non-browser
+        if (config.allowedOrigins.length === 0) {
+          if (config.isProd) return cb(new Error('CORS blocked: no allowed origins configured'));
           return cb(null, true);
         }
+        if (config.allowedOrigins.includes(origin)) return cb(null, true);
         return cb(new Error(`Origin ${origin} not allowed`));
       },
     })

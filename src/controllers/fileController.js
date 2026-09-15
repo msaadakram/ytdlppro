@@ -37,9 +37,23 @@ export const downloadFile = wrapAsync(async (req, res) => {
       res.setHeader('Content-Range', `bytes */${total}`);
       return res.status(416).end();
     }
-    let start = m[1] ? parseInt(m[1], 10) : 0;
-    let end = m[2] ? parseInt(m[2], 10) : total - 1;
-    if (start > end || end >= total) {
+    // Suffix range `bytes=-N` serves the last N bytes; open-ended
+    // `bytes=N-` serves N..end. Non-numeric or inverted ranges → 416.
+    let start;
+    let end;
+    if (!m[1] && m[2]) {
+      const suffix = parseInt(m[2], 10);
+      if (!Number.isFinite(suffix) || suffix <= 0) {
+        res.setHeader('Content-Range', `bytes */${total}`);
+        return res.status(416).end();
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = m[1] ? parseInt(m[1], 10) : 0;
+      end = m[2] ? parseInt(m[2], 10) : total - 1;
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < 0 || start > end || start >= total) {
       res.setHeader('Content-Range', `bytes */${total}`);
       return res.status(416).end();
     }

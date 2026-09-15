@@ -43,6 +43,9 @@ export const updateProfile = wrapAsync(async (req, res) => {
     });
     if (clash) throw Errors.Conflict('That email is already in use');
     $set.email = email.toLowerCase();
+    // Email change must re-verify: the new address is unproven.
+    $set.email_verified = false;
+    $set.updated_at = new Date();
   }
   if (first_name !== undefined || last_name !== undefined) {
     const current = await db.collection('users').findOne({ _id: new ObjectId(req.user.id) });

@@ -2,6 +2,7 @@ import { getDb, ObjectId } from '../db/index.js';
 import { getPlan } from '../config/billing.js';
 import { Errors, HttpError } from '../utils/HttpError.js';
 import { logUsage } from '../core/usage.js';
+import { ensureQueueRoom } from '../queue/index.js';
 
 const KIND_RE = /\/(info|download|audio|transcribe)\/?$/;
 const MONTH_CACHE_MS = 60_000;
@@ -77,9 +78,19 @@ export function metered(platform, { log = true } = {}) {
   return async (req, res, next) => {
     try {
       if (req.method !== 'POST') return next();
-      const m = req.path.match(KIND_RE);
+      // req.path loses the router mount prefix — include baseUrl so the
+      // kind matcher works when mounted per-platform (e.g. /api/youtube/info).
+      const fullPath = `${req.baseUrl || ''}${req.path || ''}`;
+      const m = fullPath.match(KIND_RE);
       if (!m) return next();
       if (!req.user) return next();
+      // Queue bound (single choke point for all metered POSTs): fail fast
+      // with 429 instead of accepting unbounded work.
+      try {
+        ensureQueueRoom();
+      } catch (qErr) {
+        throw new HttpError(429, 'QUEUE_FULL', qErr.message);
+      }
       const kind = m[1];
       const plan = getPlan(req.user.plan);
 

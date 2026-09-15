@@ -38,6 +38,7 @@ export async function connectDb() {
   // Bitcoin invoices (history is kept forever; expiry only flips status).
   await db.collection('btc_invoices').createIndex({ user_id: 1, created_at: -1 });
   await db.collection('btc_invoices').createIndex({ status: 1, expires_at: 1 });
+  await db.collection('btc_invoices').createIndex({ user_id: 1, status: 1, expires_at: 1 });
   await db.collection('btc_invoices').createIndex({ txid: 1 }, { sparse: true });
   // One live pending invoice per user — backs the double-submit race guard.
   // Self-healing: pre-fix double-submits may have left duplicate pendings,
@@ -57,6 +58,7 @@ export async function connectDb() {
   await db.collection('contact_messages').createIndex({ created_at: -1 });
   await db.collection('contact_messages').createIndex({ read: 1, created_at: -1 });
   await db.collection('contact_messages').createIndex({ fingerprint: 1 });
+  await db.collection('contact_messages').createIndex({ fingerprint: 1, created_at: 1 });
   await db.collection('newsletter_subscribers').createIndex({ email: 1 }, { unique: true });
 
   // Admin sessions expire (24h tokens) — no manual cleanup needed.

@@ -192,7 +192,7 @@ export const getDownloadsHistory = wrapAsync(async (req, res) => {
   const db = getDb();
   const uid = new ObjectId(req.user.id);
 
-  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const page = Math.min(Math.max(parseInt(req.query.page, 10) || 1, 1), 100);
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
   const search = (req.query.search || '').toString().trim();
 

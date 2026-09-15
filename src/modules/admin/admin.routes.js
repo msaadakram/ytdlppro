@@ -65,6 +65,6 @@ router.get('/cookies', requireAuth, listCookies);
 router.get('/cookies/:platform', requireAuth, getCookie);
 router.post('/cookies', requireAuth, validate(cookieSchema), upsertCookie);
 router.delete('/cookies/:platform', requireAuth, deleteCookie);
-router.get('/cookies/:platform/test', requireAuth, testCookie);
+router.get('/cookies/:platform/test', requireAuth, infoLimiter, testCookie);
 
 export default router;

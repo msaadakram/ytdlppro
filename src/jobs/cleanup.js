@@ -27,6 +27,9 @@ async function cleanDir(dir, olderThanMs) {
   }
   for (const file of files) {
     const full = path.join(dir, file);
+    // Never sweep the legacy tempDir cookies file (env-materialized cookies
+    // now live in data/cookies/, but older deploys may still have it here).
+    if (full === path.join(config.tempDir, 'cookies.txt')) continue;
     try {
       const st = await fsp.stat(full);
       if (st.isFile() && now - st.mtimeMs > olderThanMs) {

@@ -64,9 +64,17 @@ export const createKey = wrapAsync(async (req, res) => {
 
 export const deleteKey = wrapAsync(async (req, res) => {
   const db = getDb();
+  let keyId;
+  let userId;
+  try {
+    keyId = new ObjectId(req.params.id);
+    userId = new ObjectId(req.user.id);
+  } catch {
+    throw Errors.BadRequest('Invalid API key id');
+  }
   const filter = {
-    _id: new ObjectId(req.params.id),
-    user_id: new ObjectId(req.user.id),
+    _id: keyId,
+    user_id: userId,
   };
   const key = await db.collection('api_keys').findOne(filter);
   const result = await db.collection('api_keys').updateOne(

@@ -10,6 +10,12 @@ function dayStart(d = new Date()) {
   return x;
 }
 
+const ALL_PLATFORMS = [
+  'youtube', 'tiktok', 'instagram', 'facebook', 'vimeo',
+  'twitch', 'dailymotion', 'reddit', 'soundcloud',
+  'kick', 'snapchat', 'linkedin', 'pinterest', 'niconico',
+];
+
 /**
  * GET /api/admin/overview — everything the admin dashboard needs in one call:
  * users, plans, downloads, usage, BTC revenue, inbox, mail health, cookies,
@@ -78,7 +84,7 @@ export const adminOverview = wrapAsync(async (req, res) => {
       inbox_unread: contactUnread,
       newsletter_total: newsletterTotal,
       cookies_set: cookieCount,
-      cookie_platforms: 14,
+      cookie_platforms: ALL_PLATFORMS.length,
       mail: getMailStatus(),
       recent_users: recentUsers.map(adminUserShape),
       pending_btc: recentBtc.map(publicBtcInvoice),

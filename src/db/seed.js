@@ -12,9 +12,22 @@ function hashPassword(password) {
 export { hashPassword };
 
 export function verifyPassword(password, stored) {
-  const [salt, hash] = stored.split(':');
-  const verify = crypto.scryptSync(password, salt, 64).toString('hex');
-  return hash === verify;
+  if (typeof password !== 'string' || typeof stored !== 'string') return false;
+  const idx = stored.indexOf(':');
+  if (idx <= 0) return false; // malformed stored value — fail closed
+  const salt = stored.slice(0, idx);
+  const hash = stored.slice(idx + 1);
+  if (!salt || !hash) return false;
+  let verifyBuf;
+  let hashBuf;
+  try {
+    verifyBuf = Buffer.from(crypto.scryptSync(password, salt, 64).toString('hex'), 'utf8');
+    hashBuf = Buffer.from(hash, 'utf8');
+  } catch {
+    return false;
+  }
+  if (verifyBuf.length !== hashBuf.length) return false;
+  return crypto.timingSafeEqual(verifyBuf, hashBuf);
 }
 
 export async function seedAdmin() {
@@ -101,6 +114,7 @@ const AUDIO_EXTS = ['mp3', 'm4a', 'wav', 'aac', 'opus', 'flac'];
 const VIDEO_EXTS = ['mp4', 'mkv', 'webm'];
 
 export async function seedDemoUser() {
+  if (config.isProd) return null; // never seed demo user/data in production
   const db = getDb();
   const existing = await db.collection('users').findOne({}, { projection: { _id: 1 } });
   if (existing) return existing._id; // already seeded by a prior run or a real signup

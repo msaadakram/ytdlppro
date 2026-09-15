@@ -60,6 +60,7 @@ class MetricsRegistry {
   static normalize(rawPath) {
     return rawPath
       .split('?')[0]
+      .replace(/\/download\/[^/?#]+/gi, '/download/:file')
       .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '/:id')
       .replace(/\/\d+(?=\/|$)/g, '/:id')
       .replace(/\/{3,}/g, '/');

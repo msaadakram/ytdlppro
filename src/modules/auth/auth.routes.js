@@ -9,13 +9,13 @@ import {
 } from './auth.validator.js';
 import { validate } from '../../middlewares/validate.js';
 import { requireUser } from '../../middlewares/userAuth.js';
-import { infoLimiter, otpLimiter, otpIpLimiter, codeVerifyLimiter } from '../../middlewares/rateLimit.js';
+import { infoLimiter, otpLimiter, otpIpLimiter, codeVerifyLimiter, loginLimiter } from '../../middlewares/rateLimit.js';
 
 const router = Router();
 
 router.post('/register', infoLimiter, otpLimiter, otpIpLimiter, validate(registerSchema), register);
-router.post('/login', infoLimiter, validate(loginSchema), login);
-router.post('/google', infoLimiter, validate(googleAuthSchema), googleAuth);
+router.post('/login', infoLimiter, loginLimiter, validate(loginSchema), login);
+router.post('/google', infoLimiter, loginLimiter, validate(googleAuthSchema), googleAuth);
 router.post('/logout', requireUser, logout);
 router.get('/me', requireUser, getMe);
 router.post('/change-password', requireUser, validate(changePasswordSchema), changePassword);

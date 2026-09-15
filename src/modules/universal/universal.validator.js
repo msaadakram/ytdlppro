@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { isLikelyUrl } from '../../utils/platformDetector.js';
+import { isPublicHttpUrl } from '../../utils/platformDetector.js';
 import { VIDEO_QUALITIES, VIDEO_CONTAINERS } from '../../core/download.js';
 
 const urlField = z
   .string({ required_error: 'url is required' })
   .trim()
   .min(1, 'url is required')
-  .refine(isLikelyUrl, { message: 'Must be a valid URL' });
+  .refine(isPublicHttpUrl, { message: 'Must be a valid public http(s) URL' });
 
 export const universalInfoSchema = z.object({
   url: urlField,
