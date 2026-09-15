@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isYouTubeUrl } from '../youtube/youtube.utils.js';
 
 const ALL_PLATFORMS = [
   'youtube', 'tiktok', 'instagram', 'facebook', 'vimeo',
@@ -40,4 +41,10 @@ export const broadcastSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(120),
   body: z.string().trim().min(1, 'Body is required').max(500),
   audience: z.enum(['all', 'free', 'starter', 'pro']).optional().default('all'),
+});
+
+/** Admin dry-run: replay a YouTube extraction in a specific user's context. */
+export const testYoutubeSchema = z.object({
+  user_id: z.string().trim().min(1, 'User is required'),
+  url: z.string().trim().min(1, 'URL is required').url('Must be a valid URL').refine(isYouTubeUrl, 'Only YouTube URLs are allowed'),
 });

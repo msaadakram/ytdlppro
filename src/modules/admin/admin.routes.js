@@ -20,6 +20,7 @@ import {
   listInvoices,
 } from './system.controller.js';
 import { adminBroadcast, adminListBroadcasts } from './notices.controller.js';
+import { testYoutubeAsUser } from './test.controller.js';
 import { adminOverview } from './stats.controller.js';
 import {
   listContactMessages,
@@ -28,7 +29,7 @@ import {
   deleteContactMessage,
   listNewsletterSubscribers,
 } from '../contact/contact.controller.js';
-import { loginSchema, changePasswordSchema, cookieSchema, mailTestSchema, repliedSchema, adminUserPatchSchema, broadcastSchema } from './admin.validator.js';
+import { loginSchema, changePasswordSchema, cookieSchema, mailTestSchema, repliedSchema, adminUserPatchSchema, broadcastSchema, testYoutubeSchema } from './admin.validator.js';
 import { validate } from '../../middlewares/validate.js';
 import { requireAuth } from '../../middlewares/auth.js';
 import { infoLimiter, adminLoginLimiter } from '../../middlewares/rateLimit.js';
@@ -43,6 +44,9 @@ router.post('/change-password', requireAuth, validate(changePasswordSchema), cha
 
 // Mail deliverability probe (returns Resend's exact result for diagnosis)
 router.post('/mail/test', requireAuth, infoLimiter, validate(mailTestSchema), testMail);
+
+// YouTube dry-run in a specific user's context (info-only, quota untouched)
+router.post('/test/youtube', requireAuth, infoLimiter, validate(testYoutubeSchema), testYoutubeAsUser);
 
 // BTC invoices (disputes, underpayments, manual approval)
 router.get('/btc/invoices', requireAuth, adminListBtcInvoices);
