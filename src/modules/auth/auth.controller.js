@@ -8,6 +8,7 @@ import { verifyGoogleIdToken } from '../../utils/googleAuth.js';
 import { sendMail } from '../../utils/mailer.js';
 import { verificationEmail, resetEmail } from './emailTemplates.js';
 import { issueCode, consumeCode, cooldownSeconds, PURPOSES } from './authCodes.js';
+import { setSessionCookie, clearSessionCookie, extractAuthToken } from '../../middlewares/userAuth.js';
 import logger from '../../utils/logger.js';
 
 function generateToken() {
@@ -183,6 +184,7 @@ export const login = wrapAsync(async (req, res) => {
   }
 
   const { token, expiresAt } = await issueSession(db, user);
+  setSessionCookie(res, token, config.userSessionTtlHours * 3600);
 
   res.json({
     success: true,
@@ -195,11 +197,11 @@ export const login = wrapAsync(async (req, res) => {
 });
 
 export const logout = wrapAsync(async (req, res) => {
-  const header = req.headers.authorization;
-  if (header?.startsWith('Bearer ')) {
-    const token = header.slice(7);
+  const token = extractAuthToken(req);
+  if (token) {
     await getDb().collection('user_sessions').deleteOne({ id: token });
   }
+  clearSessionCookie(res);
   res.json({ success: true, data: { message: 'Logged out' } });
 });
 
@@ -238,7 +240,7 @@ export const changePassword = wrapAsync(async (req, res) => {
   );
 
   // Invalidate all other sessions for this user (keep the current one).
-  const currentToken = req.headers.authorization?.slice(7);
+  const currentToken = extractAuthToken(req);
   await db.collection('user_sessions').deleteMany({
     user_id: user._id,
     ...(currentToken ? { id: { $ne: currentToken } } : {}),
@@ -350,6 +352,7 @@ export const googleAuth = wrapAsync(async (req, res) => {
   }
 
   const { token, expiresAt } = await issueSession(db, user);
+  setSessionCookie(res, token, config.userSessionTtlHours * 3600);
 
   res.json({
     success: true,

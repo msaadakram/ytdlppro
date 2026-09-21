@@ -30,6 +30,9 @@ async function cleanDir(dir, olderThanMs) {
     // Never sweep the legacy tempDir cookies file (env-materialized cookies
     // now live in data/cookies/, but older deploys may still have it here).
     if (full === path.join(config.tempDir, 'cookies.txt')) continue;
+    // Never sweep the job snapshot — it is rewritten every 30s while active
+    // and expiry is handled via job.expiresAt on restore.
+    if (file === '.jobs.snapshot.json') continue;
     try {
       const st = await fsp.stat(full);
       if (st.isFile() && now - st.mtimeMs > olderThanMs) {

@@ -1,5 +1,7 @@
 import { fetchInfo } from '../../core/ytdlp.js';
-import { downloadVideo, downloadAudio } from '../../core/download.js';
+import { downloadVideo, downloadAudio, downloadViaDirectUrl } from '../../core/download.js';
+import { downloadThumbnail } from '../../core/thumbnail.js';
+import { fetchYtultraInfo, resolveYtultraDirectUrl, ytultraEnabled } from '../../core/ytultra.js';
 import { transcribeAudio } from '../../core/transcription.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
@@ -9,6 +11,7 @@ import { formatBytes, formatDuration } from '../../utils/format.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { logUsage } from '../../core/usage.js';
+import logger from '../../utils/logger.js';
 
 const AUDIO_EXTS = ['mp3', 'm4a', 'wav', 'aac', 'opus', 'flac'];
 
@@ -41,6 +44,62 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
   const platform = detected ? detected.platform : 'generic';
   // Vimeo watch URLs 401 anonymously; the embed form still extracts.
   const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
+
+  // YouTube fast path: ytultra direct API (music + video), fallback to yt-dlp.
+  if (platform === 'youtube' && ytultraEnabled()) {
+    try {
+      const yt = await fetchYtultraInfo(url);
+      const toFmt = (f, i, isAudio) => ({
+        format_id: f.format_id,
+        ext: f.ext,
+        resolution: f.resolution,
+        height: f.height ?? null,
+        filesize: f.filesize,
+        filesize_str: formatBytes(f.filesize || 0),
+        quality_label: f.format_note,
+        protocol: f.protocol,
+      });
+      const data = {
+        id: null,
+        platform,
+        detected_hostname: detected?.hostname || null,
+        title: yt.title || 'Untitled',
+        url,
+        duration: yt.duration || 0,
+        duration_str: formatDuration(yt.duration),
+        thumbnail: yt.thumbnail,
+        uploader: null,
+        channel: null,
+        upload_date: null,
+        description: null,
+        view_count: 0,
+        like_count: 0,
+        extractor: 'ytultra',
+        webpage_url: url,
+        extractor_key: 'ytultra',
+        categories: [],
+        tags: [],
+        chapters: [],
+        playlist: null,
+        subtitles: [],
+        automatic_captions: [],
+        video_formats: yt.videoFormats.map((f) => toFmt(f)),
+        audio_formats: yt.audioFormats.map((f) => toFmt(f)),
+        audio_only_formats: yt.audioFormats.map((f) => toFmt(f)),
+        video_with_audio_formats: yt.videoFormats.map((f) => toFmt(f)),
+        best_format: yt.videoFormats[yt.videoFormats.length - 1] ? toFmt(yt.videoFormats[yt.videoFormats.length - 1]) : null,
+        filesize: null,
+        filesize_str: formatBytes(0),
+        audio_ext: AUDIO_EXTS,
+        source: 'ytultra',
+      };
+      res.json({ success: true, data });
+      logUsage(req.user, 'info', { platform });
+      return;
+    } catch (err) {
+      logger.warn({ err: err.message }, 'ytultra universal info failed, falling back to yt-dlp');
+    }
+  }
 
   const info = await fetchInfo(url, platform);
   const formats = Array.isArray(info.formats) ? info.formats : [];
@@ -105,6 +164,25 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
   const platform = detected ? detected.platform : 'generic';
   const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
+  if (platform === 'youtube' && ytultraEnabled()) {
+    try {
+      const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { quality, formatId: format_id, wantAudio: false });
+      const job = jobStore.create({
+        type: 'video', platform, url,
+        formatId: format_id, quality, container: container || 'mp4',
+        title: ytTitle || 'video', userId: req.user?.id || null, source: 'ytultra',
+      });
+      downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+        jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+      });
+      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'video', status: 'started', source: 'ytultra' } });
+      logUsage(req.user, 'download', { platform });
+      return;
+    } catch (err) {
+      logger.warn({ err: err.message }, 'ytultra universal video failed, falling back to yt-dlp');
+    }
+  }
+
   let title;
   try {
     const info = await fetchInfo(url, platform);
@@ -154,6 +232,25 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
   const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
   const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
+
+  if (platform === 'youtube' && ytultraEnabled()) {
+    try {
+      const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { wantAudio: true });
+      const job = jobStore.create({
+        type: 'audio', platform, url,
+        format: format || 'mp3', quality: String(quality || '320'),
+        title: ytTitle || 'audio', userId: req.user?.id || null, source: 'ytultra',
+      });
+      downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+        jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+      });
+      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'audio', status: 'started', source: 'ytultra' } });
+      logUsage(req.user, 'audio', { platform });
+      return;
+    } catch (err) {
+      logger.warn({ err: err.message }, 'ytultra universal audio failed, falling back to yt-dlp');
+    }
+  }
 
   let title;
   try {
@@ -206,11 +303,21 @@ export const transcribeUniversal = wrapAsync(async (req, res) => {
   const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
   let title;
-  try {
-    const info = await fetchInfo(url, platform);
-    title = info.title;
-  } catch {
-    title = 'audio';
+  if (platform === 'youtube' && ytultraEnabled()) {
+    try {
+      const yt = await fetchYtultraInfo(url);
+      title = yt.title || 'audio';
+    } catch (err) {
+      logger.warn({ err: err.message }, 'ytultra universal transcribe title failed, falling back to yt-dlp');
+    }
+  }
+  if (title === undefined) {
+    try {
+      const info = await fetchInfo(url, platform);
+      title = info.title;
+    } catch {
+      title = 'audio';
+    }
   }
 
   const job = jobStore.create({
@@ -241,4 +348,39 @@ export const transcribeUniversal = wrapAsync(async (req, res) => {
     },
   });
   logUsage(req.user, 'transcribe', { platform });
+});
+
+/**
+ * POST /api/thumbnail
+ * YouTube via same ytultra URL: download video on server → ffmpeg frame →
+ * server /download/*.jpg link. Other platforms: 422 (use /api/thumbnail CDN proxy on frontend).
+ */
+export const downloadUniversalThumbnail = wrapAsync(async (req, res) => {
+  const detected = detectPlatform(req.validated.url);
+  const platform = detected ? detected.platform : 'generic';
+  const url = req.validated.url;
+  if (platform !== 'youtube') {
+    throw Errors.ValidationError('Server-side thumbnails support YouTube URLs only');
+  }
+  let title = 'thumbnail';
+  if (ytultraEnabled()) {
+    try {
+      const yt = await fetchYtultraInfo(url);
+      if (yt.title) title = yt.title;
+    } catch (err) {
+      logger.warn({ err: err.message }, 'ytultra thumbnail title failed');
+    }
+  }
+  const job = jobStore.create({
+    type: 'thumbnail', platform, url, title,
+    userId: req.user?.id || null, source: 'ytultra',
+  });
+  downloadQueue.add(() => downloadThumbnail(job)).catch((err) => {
+    jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+  });
+  res.status(202).json({
+    success: true,
+    data: { job_id: job.id, platform, type: 'thumbnail', status: 'started', source: 'ytultra' },
+  });
+  logUsage(req.user, 'thumbnail', { platform });
 });

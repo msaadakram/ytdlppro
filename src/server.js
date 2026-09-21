@@ -10,6 +10,7 @@ import { cookieStore } from './core/cookieStore.js';
 import logger from './utils/logger.js';
 import { startCleanupJob, runCleanup } from './jobs/cleanup.js';
 import { downloadQueue } from './queue/index.js';
+import { jobStore } from './core/jobStore.js';
 import { checkMailHealth } from './utils/mailer.js';
 
 ensureDirs();
@@ -26,6 +27,10 @@ async function boot() {
   await seedDemoUser();
   await migrateEnvCookies();
   await cookieStore.loadFromDb();
+  // Restore completed job results so /job/:id/result survives restarts.
+  try {
+    jobStore.restore();
+  } catch { /* snapshot is best-effort */ }
 
   // Non-fatal: surface mail misconfiguration in boot logs early instead of on
   // the first signup. Never blocks startup (dev without a key still works).
@@ -51,6 +56,13 @@ async function boot() {
     );
     cleanupTimer = startCleanupJob();
     runCleanup().catch((err) => logger.error({ err: err.message }, 'initial cleanup failed'));
+    // Periodically snapshot job results (best-effort, survives restarts).
+    const snapTimer = setInterval(() => {
+      try { jobStore.persist(); } catch { /* ignore */ }
+    }, 30_000);
+    snapTimer.unref?.();
+    cleanupTimer = cleanupTimer; // keep existing handle; snapshot tied to process lifetime
+    server.on('close', () => clearInterval(snapTimer));
   });
 }
 
@@ -61,6 +73,7 @@ boot().catch((err) => {
 
 function shutdown(signal) {
   logger.info({ signal }, 'shutdown received, draining...');
+  try { jobStore.persist(); } catch { /* best-effort */ }
   server.close(async (err) => {
     if (err) logger.error({ err: err.message }, 'server close error');
     downloadQueue.pause();

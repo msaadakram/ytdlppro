@@ -1,11 +1,12 @@
 import { fetchInfo } from '../../core/ytdlp.js';
+import { fetchYtultraInfo, ytultraEnabled } from '../../core/ytultra.js';
 import { transcribeAudio } from '../../core/transcription.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
-import { downloadQueue } from '../../queue/index.js';
 import { detectPlatform } from '../../utils/platformDetector.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { logUsage } from '../../core/usage.js';
+import logger from '../../utils/logger.js';
 
 /**
  * POST /api/transcribe
@@ -21,12 +22,23 @@ export const transcribeMedia = wrapAsync(async (req, res) => {
 
     let title;
     let duration = null;
-    try {
-        const info = await fetchInfo(url, platform);
-        title = info.title;
-        if (Number.isFinite(info.duration)) duration = info.duration;
-    } catch {
-        title = 'audio';
+    if (platform === 'youtube' && ytultraEnabled()) {
+        try {
+            const yt = await fetchYtultraInfo(url);
+            title = yt.title || 'audio';
+            if (Number.isFinite(yt.duration)) duration = yt.duration;
+        } catch (err) {
+            logger.warn({ err: err.message }, 'ytultra transcribe title failed, falling back to yt-dlp');
+        }
+    }
+    if (title === undefined) {
+        try {
+            const info = await fetchInfo(url, platform);
+            title = info.title;
+            if (Number.isFinite(info.duration)) duration = info.duration;
+        } catch {
+            title = 'audio';
+        }
     }
 
     // Fail fast: Groq caps audio at 25MB (~20 min of m4a). Reject doomed

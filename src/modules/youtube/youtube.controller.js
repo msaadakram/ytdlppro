@@ -1,10 +1,13 @@
 import { fetchInfo } from '../../core/ytdlp.js';
-import { downloadVideo, downloadAudio } from '../../core/download.js';
+import { downloadVideo, downloadAudio, downloadViaDirectUrl } from '../../core/download.js';
+import { downloadThumbnail } from '../../core/thumbnail.js';
+import { fetchYtultraInfo, resolveYtultraDirectUrl, ytultraEnabled } from '../../core/ytultra.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
 import { formatBytes, formatDuration } from '../../utils/format.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
+import logger from '../../utils/logger.js';
 
 /* ─── helpers ─── */
 
@@ -33,6 +36,58 @@ function mapFormat(f) {
 
 export const getYouTubeInfo = wrapAsync(async (req, res) => {
     const { url } = req.validated;
+    // Primary: ytultra direct API (fast, no bot-check). Fallback: yt-dlp.
+    if (ytultraEnabled()) {
+        try {
+            const yt = await fetchYtultraInfo(url);
+            const data = {
+                id: null,
+                platform: 'youtube',
+                title: yt.title,
+                url,
+                duration: yt.duration,
+                durationStr: formatDuration(yt.duration),
+                thumbnail: yt.thumbnail,
+                uploader: null,
+                channel: null,
+                channelId: null,
+                uploadDate: null,
+                description: null,
+                viewCount: null,
+                likeCount: null,
+                subtitles: [],
+                automaticCaptions: [],
+                chapters: [],
+                extractor: 'ytultra',
+                source: 'ytultra',
+                videoFormats: yt.videoFormats.map((f) => ({
+                    format_id: f.format_id,
+                    ext: f.ext,
+                    resolution: f.resolution,
+                    height: f.height,
+                    filesize: f.filesize,
+                    filesizeStr: formatBytes(f.filesize || 0),
+                    qualityLabel: f.format_note,
+                    protocol: f.protocol,
+                    url: undefined,
+                })),
+                audioFormats: yt.audioFormats.map((f) => ({
+                    format_id: f.format_id,
+                    ext: f.ext,
+                    filesize: f.filesize,
+                    filesizeStr: formatBytes(f.filesize || 0),
+                    qualityLabel: f.format_note,
+                    protocol: f.protocol,
+                    url: undefined,
+                })),
+                bestFormat: yt.videoFormats[yt.videoFormats.length - 1] || null,
+                filesize: null,
+            };
+            return res.json({ success: true, data });
+        } catch (err) {
+            logger.warn({ err: err.message }, 'ytultra info failed, falling back to yt-dlp');
+        }
+    }
     const info = await fetchInfo(url, 'youtube');
 
     const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
@@ -78,6 +133,20 @@ export const getYouTubeInfo = wrapAsync(async (req, res) => {
 export const downloadYouTubeVideo = wrapAsync(async (req, res) => {
     const { url, formatId, quality, container } = req.validated;
 
+    // Fast path: ytultra direct URL → server streams to /download/* (same job contract).
+    if (ytultraEnabled()) {
+        try {
+            const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { quality, formatId, wantAudio: false });
+            const job = jobStore.create({ type: 'video', platform: 'youtube', url, formatId, quality, container, title: ytTitle || 'video', userId: req.user?.id || null, source: 'ytultra' });
+            downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+                jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+            });
+            return res.status(202).json({ success: true, data: { jobId: job.id, platform: 'youtube', status: 'started', source: 'ytultra' } });
+        } catch (err) {
+            logger.warn({ err: err.message }, 'ytultra video resolve failed, falling back to yt-dlp');
+        }
+    }
+
     let title;
     try {
         const info = await fetchInfo(url, 'youtube');
@@ -104,6 +173,20 @@ export const downloadYouTubeVideo = wrapAsync(async (req, res) => {
 export const downloadYouTubeAudio = wrapAsync(async (req, res) => {
     const { url, format, quality } = req.validated;
 
+    // Fast path: ytultra m4a direct → transcode to mp3/etc via ffmpeg (same job contract).
+    if (ytultraEnabled()) {
+        try {
+            const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { wantAudio: true });
+            const job = jobStore.create({ type: 'audio', platform: 'youtube', url, format, quality, title: ytTitle || 'audio', userId: req.user?.id || null, source: 'ytultra' });
+            downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+                jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+            });
+            return res.status(202).json({ success: true, data: { jobId: job.id, platform: 'youtube', status: 'started', source: 'ytultra' } });
+        } catch (err) {
+            logger.warn({ err: err.message }, 'ytultra audio resolve failed, falling back to yt-dlp');
+        }
+    }
+
     let title;
     try {
         const info = await fetchInfo(url, 'youtube');
@@ -125,4 +208,25 @@ export const downloadYouTubeAudio = wrapAsync(async (req, res) => {
         });
 
     res.status(202).json({ success: true, data: { jobId: job.id, platform: 'youtube', status: 'started' } });
+});
+
+export const downloadYouTubeThumbnail = wrapAsync(async (req, res) => {
+    const { url } = req.validated;
+    let title = 'thumbnail';
+    if (ytultraEnabled()) {
+        try {
+            const yt = await fetchYtultraInfo(url);
+            if (yt.title) title = yt.title;
+        } catch { /* fallback title */ }
+    } else {
+        try {
+            const info = await fetchInfo(url, 'youtube');
+            title = info.title || title;
+        } catch { /* keep default */ }
+    }
+    const job = jobStore.create({ type: 'thumbnail', platform: 'youtube', url, title, userId: req.user?.id || null, source: 'ytultra' });
+    downloadQueue.add(() => downloadThumbnail(job)).catch((err) => {
+        jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+    });
+    res.status(202).json({ success: true, data: { jobId: job.id, platform: 'youtube', status: 'started', source: 'ytultra' } });
 });

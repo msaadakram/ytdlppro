@@ -7,6 +7,8 @@ import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
 import { sanitizeFilename, formatBytes } from '../utils/format.js';
 import { runDownload } from './ytdlp.js';
+import { downloadDirectToFile, resolveYtultraDirectUrl, ytultraEnabled } from './ytultra.js';
+import { detectPlatform } from '../utils/platformDetector.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
 
@@ -89,6 +91,41 @@ function buildExtractorArgs(platform) {
     }
 
     return args;
+}
+
+/**
+ * Extract audio via the same ytultra URL used for video/music downloads.
+ * Streams the direct m4a googlevideo URL to temp (no yt-dlp, no bot-check).
+ * Returns temp file path. Throws on failure (caller falls back to yt-dlp).
+ */
+async function extractAudioViaYtultra(job) {
+    const { directUrl } = await resolveYtultraDirectUrl(job.url, { wantAudio: true });
+    const safeId = sanitizeFilename(job.id).slice(0, 40);
+    const tmpPath = path.join(config.tempDir, `${safeId}_${Date.now()}.direct.m4a`);
+    jobStore.update(job.id, { status: JobStatus.DOWNLOADING, startedAt: Date.now(), progress: 5 });
+    logger.info({ jobId: job.id, source: 'ytultra-direct' }, 'transcribe audio direct download started');
+    await downloadDirectToFile(directUrl, tmpPath, {
+        maxBytes: config.maxFileSize,
+        onProgress: (p) => jobStore.update(job.id, {
+            status: JobStatus.DOWNLOADING,
+            progress: p.progress,
+            speed: p.speed,
+            eta: p.eta,
+            downloaded: p.downloaded,
+            total: p.total,
+        }),
+    });
+    return tmpPath;
+}
+
+function isYouTubeJob(job) {
+    if (job.platform === 'youtube') return true;
+    try {
+        const d = detectPlatform(job.url);
+        return d?.platform === 'youtube';
+    } catch {
+        return /youtube\.com|youtu\.be/i.test(job.url || '');
+    }
 }
 
 /**
@@ -444,9 +481,18 @@ export async function transcribeAudio(job) {
     let audioPath = null;
 
     try {
-        // Step 1: Extract audio
+        // Step 1: Extract audio — same ytultra URL as video/music (fallback yt-dlp).
         jobStore.update(job.id, { status: JobStatus.DOWNLOADING, progress: 0 });
-        audioPath = await extractAudio(job);
+        if (ytultraEnabled() && isYouTubeJob(job)) {
+            try {
+                audioPath = await extractAudioViaYtultra(job);
+            } catch (err) {
+                logger.warn({ jobId: job.id, err: err.message }, 'ytultra transcribe audio failed, falling back to yt-dlp');
+                audioPath = await extractAudio(job);
+            }
+        } else {
+            audioPath = await extractAudio(job);
+        }
 
         // Step 2: Transcribe with Groq
         jobStore.update(job.id, { status: JobStatus.PROCESSING, progress: 50 });
@@ -483,6 +529,7 @@ export async function transcribeAudio(job) {
             jsonSize: jsonStat.size,
             completedAt: Date.now(),
         });
+        try { jobStore.persist(); } catch { /* snapshot best-effort */ }
 
         // Persist to user's download history (no-op for anonymous jobs)
         recordDownload(jobStore.get(job.id), 'completed').catch(() => {});

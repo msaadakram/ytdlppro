@@ -4,11 +4,12 @@ import { Errors, HttpError } from '../utils/HttpError.js';
 import { logUsage } from '../core/usage.js';
 import { ensureQueueRoom } from '../queue/index.js';
 
-const KIND_RE = /\/(info|download|audio|transcribe)\/?$/;
+const KIND_RE = /\/(info|download|audio|transcribe|thumbnail)\/?$/;
 const MONTH_CACHE_MS = 60_000;
 
 const minuteWindows = new Map(); // userId -> { start, count }
 const monthCache = new Map(); // userId -> { monthKey, count, at }
+const anonWindows = new Map(); // ip -> { start, count } — anonymous abuse backstop
 
 function monthStart(d = new Date()) {
   return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -51,6 +52,23 @@ function minuteCheck(userId, limit) {
   return w.count <= limit;
 }
 
+function anonMinuteCheck(ip, limit) {
+  const now = Date.now();
+  const key = `ip:${ip || 'unknown'}`;
+  let w = anonWindows.get(key);
+  if (!w || now - w.start >= 60_000) {
+    w = { start: now, count: 0 };
+    anonWindows.set(key, w);
+  }
+  if (anonWindows.size > 10000) {
+    for (const [k, v] of anonWindows) {
+      if (now - v.start >= 60_000) anonWindows.delete(k);
+    }
+  }
+  w.count += 1;
+  return w.count <= limit;
+}
+
 /** Snapshot for GET /api/billing/quota. */
 export async function quotaState(db, userId) {
   const user = await db.collection('users').findOne({ _id: new ObjectId(userId) });
@@ -83,15 +101,28 @@ export function metered(platform, { log = true } = {}) {
       const fullPath = `${req.baseUrl || ''}${req.path || ''}`;
       const m = fullPath.match(KIND_RE);
       if (!m) return next();
-      if (!req.user) return next();
-      // Queue bound (single choke point for all metered POSTs): fail fast
-      // with 429 instead of accepting unbounded work.
+      const kind = m[1];
+      // Queue bound applies to EVERYONE (authed + anonymous) — single choke
+      // point so burst anonymous jobs can't exhaust disk/RAM.
       try {
         ensureQueueRoom();
       } catch (qErr) {
         throw new HttpError(429, 'QUEUE_FULL', qErr.message);
       }
-      const kind = m[1];
+      if (!req.user) {
+        // Anonymous backstop: IP rate-limits already apply at the router
+        // layer, but expensive yt-dlp jobs need a tighter per-IP minute
+        // budget here (info is cheap, download/audio/transcribe are not).
+        const anonLimit = kind === 'info' ? 30 : 10;
+        if (!anonMinuteCheck(req.ip, anonLimit)) {
+          throw new HttpError(
+            429,
+            'ANON_RATE_LIMIT',
+            `Too many anonymous ${kind} requests — sign in for higher limits, or try again shortly.`,
+          );
+        }
+        return next();
+      }
       const plan = getPlan(req.user.plan);
 
       if (!minuteCheck(req.user.id, plan.ratePerMinute)) {

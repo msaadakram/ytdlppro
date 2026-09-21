@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
 import { sanitizeFilename, formatBytes } from '../utils/format.js';
 import { runDownload, isFormatUnavailableError } from './ytdlp.js';
+import { downloadDirectToFile } from './ytultra.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
 
@@ -237,6 +238,7 @@ async function runDownloadTask(job, args, { type }) {
             downloadUrl,
             completedAt: Date.now(),
         });
+        try { jobStore.persist(); } catch { /* snapshot best-effort */ }
 
         // Persist to the user's download history (no-op for anonymous jobs).
         recordDownload(jobStore.get(job.id), 'completed').catch(() => {});
@@ -292,4 +294,99 @@ async function safeUnlink(p) {
     } catch {
         /* ignore */
     }
+}
+
+/**
+ * Direct-URL download path for ytultra YouTube medias (no yt-dlp, no bot-check).
+ * Streams the googlevideo URL to temp, optionally transcodes audio via ffmpeg,
+ * then moves to downloads/ and marks the job COMPLETED (same contract as yt-dlp).
+ */
+export async function downloadViaDirectUrl(job, directUrl, { ext: forcedExt } = {}) {
+    jobStore.update(job.id, { status: JobStatus.DOWNLOADING, startedAt: Date.now(), progress: 5 });
+    logger.info({ jobId: job.id, source: 'ytultra-direct' }, 'direct download started');
+    const safeId = sanitizeFilename(job.id).slice(0, 40);
+    const tmpExt = forcedExt || (job.type === 'audio' ? 'm4a' : (job.container || 'mp4'));
+    const tmpPath = path.join(config.tempDir, `${safeId}_${Date.now()}.direct.${tmpExt}`);
+    try {
+        await downloadDirectToFile(directUrl, tmpPath, {
+            maxBytes: config.maxFileSize,
+            onProgress: (p) => jobStore.update(job.id, {
+                status: JobStatus.DOWNLOADING,
+                progress: p.progress,
+                speed: p.speed,
+                eta: p.eta,
+                downloaded: p.downloaded,
+                total: p.total,
+            }),
+        });
+
+        let finalTmp = tmpPath;
+        let outExt = path.extname(tmpPath).slice(1) || tmpExt;
+        // Audio transcode: ytultra gives m4a; convert to requested fmt if needed.
+        if (job.type === 'audio') {
+            const want = (job.format || 'mp3').toLowerCase();
+            if (want !== 'm4a' && AUDIO_EXTS.includes(want)) {
+                const converted = path.join(config.tempDir, `${safeId}_${Date.now()}.conv.${want}`);
+                await transcodeAudio(tmpPath, converted, want, job.quality);
+                await safeUnlink(tmpPath);
+                finalTmp = converted;
+                outExt = want;
+            } else {
+                outExt = 'm4a';
+            }
+        }
+
+        const stat = await fsp.stat(finalTmp);
+        if (stat.size > config.maxFileSize) {
+            await safeUnlink(finalTmp);
+            throw Errors.DownloadFailed(`File exceeds max size ${formatBytes(config.maxFileSize)}`);
+        }
+        const kind = job.type === 'audio' ? (job.format || outExt) : (job.container || outExt);
+        const finalName = `${sanitizeFilename(job.title || 'media').slice(0, 80) || 'media'}_${job.id.slice(0, 8)}.${kind === 'm4a' && job.type === 'audio' && (job.format || '').toLowerCase() === 'm4a' ? 'm4a' : (job.type === 'audio' ? (job.format || outExt) : outExt)}`;
+        const finalPath = path.join(config.downloadDir, finalName);
+        await fsp.rename(finalTmp, finalPath);
+        const finalStat = await fsp.stat(finalPath);
+        jobStore.update(job.id, {
+            status: JobStatus.COMPLETED,
+            progress: 100,
+            filename: finalName,
+            filepath: finalPath,
+            size: finalStat.size,
+            downloadUrl: `/download/${finalName}`,
+            completedAt: Date.now(),
+        });
+        try { jobStore.persist(); } catch { /* best-effort */ }
+        recordDownload(jobStore.get(job.id), 'completed').catch(() => {});
+        logger.info({ jobId: job.id, size: finalStat.size, file: finalName }, 'direct download completed');
+        return jobStore.get(job.id);
+    } catch (err) {
+        await safeUnlink(tmpPath);
+        jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
+        recordDownload(jobStore.get(job.id), 'failed').catch(() => {});
+        logger.error({ jobId: job.id, err: err.message }, 'direct download failed');
+        throw err;
+    }
+}
+
+function transcodeAudio(input, output, fmt, quality) {
+    const bin = config.ffmpegBin || 'ffmpeg';
+    const q = parseInt(quality || '320', 10);
+    const args = ['-y', '-i', input];
+    if (['mp3', 'm4a', 'aac'].includes(fmt)) {
+        const br = `${Number.isFinite(q) ? q : 320}k`;
+        args.push('-b:a', br);
+    } else if (fmt === 'opus') {
+        args.push('-b:a', `${Math.min(Number.isFinite(q) ? q : 192, 256)}k`);
+    }
+    args.push(output);
+    return new Promise((resolve, reject) => {
+        const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stderr = '';
+        child.stderr.on('data', (d) => { stderr += d.toString().slice(-2000); });
+        child.on('error', reject);
+        child.on('close', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`ffmpeg convert failed (${code}): ${stderr.slice(-500)}`));
+        });
+    });
 }

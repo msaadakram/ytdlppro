@@ -58,6 +58,13 @@ export const config = {
   ytdlpSleepRequests: num(process.env.YTDLP_SLEEP_REQUESTS, 1, 0, 10),
   youtubePoToken: process.env.YOUTUBE_PO_TOKEN || '',
 
+  // ytultra direct YouTube API (music + video, no yt-dlp bot-check).
+  // POST {url} → {code:"0000", data:{title, imageUrl, medias[]}}.
+  // Primary for /youtube/* + universal youtube; falls back to yt-dlp on failure.
+  ytultraApiUrl: (process.env.YTULTRA_API_URL || 'https://api.ytultra.com/ikool/youtube/download').trim(),
+  ytultraTimeoutMs: num(process.env.YTULTRA_TIMEOUT_MS, 25000, 5000, 120000),
+  ytultraEnabled: (process.env.YTULTRA_ENABLED || 'true').toLowerCase() !== 'false',
+
   // Cookie authentication for platforms that require login (e.g. Instagram).
   // COOKIES_FILE: path to a Netscape-format cookies.txt file
   // COOKIES_FROM_BROWSER: browser name to extract cookies from (e.g. 'chrome', 'firefox')
@@ -76,7 +83,21 @@ export const config = {
 
   // User sessions (UUID tokens, 30d default) and app base URL.
   userSessionTtlHours: num(process.env.USER_SESSION_TTL_HOURS, 720, 1, 87600),
-  appBaseUrl: process.env.APP_BASE_URL || 'http://localhost:3000',
+  appBaseUrl: (() => {
+    const raw = (process.env.APP_BASE_URL || 'http://localhost:3000').trim().replace(/\/+$/, '');
+    try {
+      const u = new URL(raw);
+      const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+      const isProd = (process.env.NODE_ENV || 'development') === 'production';
+      if (u.protocol === 'http:' && !isLocal) {
+        // Never emit http links in prod (mixed-content + cookie leakage).
+        u.protocol = 'https:';
+        return u.toString().replace(/\/+$/, '');
+      }
+      if (isProd && !isLocal && u.protocol !== 'https:') return u.toString().replace(/\/+$/, '');
+    } catch { /* keep raw, callers validate */ }
+    return raw;
+  })(),
 
   // Groq API key for Whisper transcription.
   groqApiKey: process.env.GROQ_API_KEY || '',

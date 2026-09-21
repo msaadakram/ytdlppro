@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
+
+const SNAPSHOT_FILE = '.jobs.snapshot.json';
+const MAX_SNAPSHOT_JOBS = 200;
 
 export const JobStatus = Object.freeze({
     QUEUED: 'queued',
@@ -94,6 +99,69 @@ class JobStore {
             logger.debug({ jobId: job.id }, 'purged expired job');
         }
         return expired;
+    }
+
+    snapshotPath() {
+        try {
+            return path.join(config.downloadDir, SNAPSHOT_FILE);
+        } catch {
+            return null;
+        }
+    }
+
+    /** Persist completed/failed + still-valid jobs so results survive restarts. */
+    persist() {
+        const file = this.snapshotPath();
+        if (!file) return;
+        try {
+            const now = Date.now();
+            const jobs = Array.from(this.jobs.values())
+                .filter((j) => j.expiresAt && j.expiresAt > now)
+                .slice(-MAX_SNAPSHOT_JOBS);
+            // Don't persist transient progress fields for in-flight jobs —
+            // they are marked FAILED on restore anyway.
+            fs.writeFileSync(file, JSON.stringify({ savedAt: now, jobs }), { encoding: 'utf8' });
+        } catch (err) {
+            logger.debug({ err: err.message }, 'job snapshot failed');
+        }
+    }
+
+    /** Restore snapshot on boot. In-flight jobs can't resume — mark FAILED. */
+    restore() {
+        const file = this.snapshotPath();
+        if (!file) return 0;
+        try {
+            if (!fs.existsSync(file)) return 0;
+            const raw = fs.readFileSync(file, 'utf8');
+            const parsed = JSON.parse(raw);
+            const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+            let restored = 0;
+            const now = Date.now();
+            for (const job of jobs) {
+                if (!job || !job.id || !job.expiresAt || job.expiresAt <= now) continue;
+                // Verify file still on disk for completed jobs, else drop.
+                if (job.status === JobStatus.COMPLETED) {
+                    const fp = job.filepath;
+                    if (!fp || !fs.existsSync(fp)) continue;
+                } else if (
+                    job.status === JobStatus.QUEUED ||
+                    job.status === JobStatus.DOWNLOADING ||
+                    job.status === JobStatus.PROCESSING
+                ) {
+                    job.status = JobStatus.FAILED;
+                    job.error = 'Server restarted during download — please retry.';
+                    job.completedAt = now;
+                    job.progress = 0;
+                }
+                this.jobs.set(job.id, job);
+                restored++;
+            }
+            logger.info({ restored }, 'job snapshot restored');
+            return restored;
+        } catch (err) {
+            logger.warn({ err: err.message }, 'job snapshot restore failed');
+            return 0;
+        }
     }
 }
 

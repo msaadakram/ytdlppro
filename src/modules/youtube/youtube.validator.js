@@ -38,3 +38,7 @@ export const ytAudioDownloadSchema = z.object({
         .refine((v) => /^\d+$/.test(v), { message: 'quality must be a number (e.g. 320)' })
         .default('320'),
 });
+
+export const ytThumbnailSchema = z.object({
+    url: urlField,
+});

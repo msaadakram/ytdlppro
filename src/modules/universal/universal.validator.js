@@ -44,6 +44,10 @@ export const universalAudioDownloadSchema = z.object({
     .default('320'),
 });
 
+export const universalThumbnailSchema = z.object({
+  url: urlField,
+});
+
 const LANGUAGE_CODES = [
   'auto', 'en', 'es', 'fr', 'de', 'pt', 'ja', 'ar', 'ru', 'zh',
   'hi', 'ur', 'bn', 'pa', 'ta', 'te', 'ml', 'kn', 'gu', 'mr',

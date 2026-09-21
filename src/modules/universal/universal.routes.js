@@ -3,12 +3,14 @@ import {
   getUniversalInfo,
   downloadUniversalVideo,
   downloadUniversalAudio,
+  downloadUniversalThumbnail,
   transcribeUniversal,
 } from './universal.controller.js';
 import {
   universalInfoSchema,
   universalVideoDownloadSchema,
   universalAudioDownloadSchema,
+  universalThumbnailSchema,
   universalTranscribeSchema,
 } from './universal.validator.js';
 import { validate } from '../../middlewares/validate.js';
@@ -19,6 +21,7 @@ const router = Router();
 router.post('/info', infoLimiter, validate(universalInfoSchema), getUniversalInfo);
 router.post('/download', downloadLimiter, validate(universalVideoDownloadSchema), downloadUniversalVideo);
 router.post('/audio', downloadLimiter, validate(universalAudioDownloadSchema), downloadUniversalAudio);
+router.post('/thumbnail', downloadLimiter, validate(universalThumbnailSchema), downloadUniversalThumbnail);
 router.post('/transcribe', downloadLimiter, validate(universalTranscribeSchema), transcribeUniversal);
 
 export default router;
