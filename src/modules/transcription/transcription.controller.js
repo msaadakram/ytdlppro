@@ -2,6 +2,7 @@ import { fetchInfo } from '../../core/ytdlp.js';
 import { fetchYtultraInfo, ytultraEnabled } from '../../core/ytultra.js';
 import { transcribeAudio } from '../../core/transcription.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
+import { downloadQueue } from '../../queue/index.js';
 import { detectPlatform } from '../../utils/platformDetector.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
