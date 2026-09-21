@@ -15,6 +15,11 @@ export function ytultraEnabled() {
   return config.ytultraEnabled !== false;
 }
 
+/** Byte fetching via direct googlevideo URL. Default OFF (IP-locked 403s). */
+export function ytultraDirectEnabled() {
+  return config.ytultraEnabled !== false && config.ytultraDirectDownload === true;
+}
+
 /**
  * POST {url} to ytultra, returns raw {title, imageUrl, duration, medias[]}.
  * Throws on non-0000 code or network failure (caller falls back to yt-dlp).

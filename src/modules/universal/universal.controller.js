@@ -1,7 +1,7 @@
 import { fetchInfo } from '../../core/ytdlp.js';
 import { downloadVideo, downloadAudio, downloadViaDirectUrl } from '../../core/download.js';
 import { downloadThumbnail } from '../../core/thumbnail.js';
-import { fetchYtultraInfo, resolveYtultraDirectUrl, ytultraEnabled } from '../../core/ytultra.js';
+import { fetchYtultraInfo, resolveYtultraDirectUrl, ytultraEnabled, ytultraDirectEnabled } from '../../core/ytultra.js';
 import { transcribeAudio } from '../../core/transcription.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
@@ -164,13 +164,14 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
   const platform = detected ? detected.platform : 'generic';
   const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
-  if (platform === 'youtube' && ytultraEnabled()) {
+  // Pipeline: DETAILS via ytultra → BYTES via yt-dlp into our server → our /download/* link.
+  if (platform === 'youtube' && ytultraDirectEnabled()) {
     try {
       const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { quality, formatId: format_id, wantAudio: false });
       const job = jobStore.create({
         type: 'video', platform, url,
         formatId: format_id, quality, container: container || 'mp4',
-        title: ytTitle || 'video', userId: req.user?.id || null, source: 'ytultra',
+        title: ytTitle || 'video', userId: req.user?.id || null, source: 'ytultra-direct',
       });
       downloadQueue.add(async () => {
         try {
@@ -183,7 +184,7 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
       }).catch((err) => {
         jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
       });
-      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'video', status: 'started', source: 'ytultra' } });
+      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'video', status: 'started', source: 'ytultra-direct' } });
       logUsage(req.user, 'download', { platform });
       return;
     } catch (err) {
@@ -191,12 +192,23 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
     }
   }
 
+  // Details via ytultra (fast, no bot-check); bytes via yt-dlp into our server.
   let title;
-  try {
-    const info = await fetchInfo(url, platform);
-    title = info.title;
-  } catch {
-    title = 'video';
+  if (platform === 'youtube' && ytultraEnabled()) {
+    try {
+      const yt = await fetchYtultraInfo(url);
+      title = yt.title || 'video';
+    } catch {
+      /* fall through to yt-dlp info */
+    }
+  }
+  if (title === undefined) {
+    try {
+      const info = await fetchInfo(url, platform);
+      title = info.title;
+    } catch {
+      title = 'video';
+    }
   }
 
   const job = jobStore.create({
@@ -241,13 +253,13 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
   const platform = detected ? detected.platform : 'generic';
   const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
 
-  if (platform === 'youtube' && ytultraEnabled()) {
+  if (platform === 'youtube' && ytultraDirectEnabled()) {
     try {
       const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { wantAudio: true });
       const job = jobStore.create({
         type: 'audio', platform, url,
         format: format || 'mp3', quality: String(quality || '320'),
-        title: ytTitle || 'audio', userId: req.user?.id || null, source: 'ytultra',
+        title: ytTitle || 'audio', userId: req.user?.id || null, source: 'ytultra-direct',
       });
       downloadQueue.add(async () => {
         try {
@@ -260,7 +272,7 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
       }).catch((err) => {
         jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
       });
-      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'audio', status: 'started', source: 'ytultra' } });
+      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'audio', status: 'started', source: 'ytultra-direct' } });
       logUsage(req.user, 'audio', { platform });
       return;
     } catch (err) {
@@ -269,11 +281,21 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
   }
 
   let title;
-  try {
-    const info = await fetchInfo(url, platform);
-    title = info.title;
-  } catch {
-    title = 'audio';
+  if (platform === 'youtube' && ytultraEnabled()) {
+    try {
+      const yt = await fetchYtultraInfo(url);
+      title = yt.title || 'audio';
+    } catch {
+      /* fall through to yt-dlp info */
+    }
+  }
+  if (title === undefined) {
+    try {
+      const info = await fetchInfo(url, platform);
+      title = info.title;
+    } catch {
+      title = 'audio';
+    }
   }
 
   const job = jobStore.create({

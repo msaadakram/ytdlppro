@@ -64,6 +64,11 @@ export const config = {
   ytultraApiUrl: (process.env.YTULTRA_API_URL || 'https://api.ytultra.com/ikool/youtube/download').trim(),
   ytultraTimeoutMs: num(process.env.YTULTRA_TIMEOUT_MS, 25000, 5000, 120000),
   ytultraEnabled: (process.env.YTULTRA_ENABLED || 'true').toLowerCase() !== 'false',
+  // Direct googlevideo URLs from ytultra are IP-locked to ytultra's egress
+  // network (403 anywhere else), so byte fetching stays on yt-dlp which
+  // downloads into our server and serves our own /download/* links.
+  // ytultra is used for DETAILS (title/thumbnail/formats). Opt-in only.
+  ytultraDirectDownload: (process.env.YTULTRA_DIRECT_DOWNLOAD || 'false').toLowerCase() === 'true',
 
   // Cookie authentication for platforms that require login (e.g. Instagram).
   // COOKIES_FILE: path to a Netscape-format cookies.txt file

@@ -7,7 +7,7 @@ import logger from '../utils/logger.js';
 import { sanitizeFilename } from '../utils/format.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
-import { fetchYtultraInfo, resolveYtultraDirectUrl, downloadDirectToFile, ytultraEnabled } from './ytultra.js';
+import { fetchYtultraInfo, resolveYtultraDirectUrl, downloadDirectToFile, ytultraEnabled, ytultraDirectEnabled } from './ytultra.js';
 import { detectPlatform } from '../utils/platformDetector.js';
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
@@ -91,25 +91,29 @@ export async function downloadThumbnail(job) {
         logger.warn({ jobId: job.id, err: err.message }, 'ytultra thumbnail info failed');
       }
 
-      // Step 2: download video on server (360p — enough for a frame, saves bandwidth).
+      // Step 2 (opt-in only): download video on server via direct URL, then
+      // extract a frame. Direct URLs are IP-locked (403 off-network), so by
+      // default we skip to the cover-image step below.
       let videoOk = false;
-      try {
-        const { directUrl } = await resolveYtultraDirectUrl(job.url, { quality: '360p', wantAudio: false });
-        jobStore.update(job.id, { progress: 20 });
-        await downloadDirectToFile(directUrl, tmpVideo, {
-          maxBytes: config.maxFileSize,
-          onProgress: (p) => jobStore.update(job.id, {
-            status: JobStatus.DOWNLOADING,
-            progress: Math.min(70, p.progress),
-            speed: p.speed,
-            eta: p.eta,
-            downloaded: p.downloaded,
-            total: p.total,
-          }),
-        });
-        videoOk = fs.existsSync(tmpVideo);
-      } catch (err) {
-        logger.warn({ jobId: job.id, err: err.message }, 'ytultra video download for thumbnail failed, trying image fallback');
+      if (ytultraDirectEnabled()) {
+        try {
+          const { directUrl } = await resolveYtultraDirectUrl(job.url, { quality: '360p', wantAudio: false });
+          jobStore.update(job.id, { progress: 20 });
+          await downloadDirectToFile(directUrl, tmpVideo, {
+            maxBytes: config.maxFileSize,
+            onProgress: (p) => jobStore.update(job.id, {
+              status: JobStatus.DOWNLOADING,
+              progress: Math.min(70, p.progress),
+              speed: p.speed,
+              eta: p.eta,
+              downloaded: p.downloaded,
+              total: p.total,
+            }),
+          });
+          videoOk = fs.existsSync(tmpVideo);
+        } catch (err) {
+          logger.warn({ jobId: job.id, err: err.message }, 'ytultra video download for thumbnail failed, trying image fallback');
+        }
       }
 
       // Step 3: extract frame via ffmpeg.

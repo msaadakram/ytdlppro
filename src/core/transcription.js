@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
 import Groq from 'groq-sdk/index.js';
 import { config, ROOT_DIR } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
 import { sanitizeFilename, formatBytes } from '../utils/format.js';
 import { runDownload } from './ytdlp.js';
-import { downloadDirectToFile, resolveYtultraDirectUrl, ytultraEnabled } from './ytultra.js';
+import { downloadDirectToFile, resolveYtultraDirectUrl, ytultraDirectEnabled } from './ytultra.js';
 import { detectPlatform } from '../utils/platformDetector.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
@@ -73,6 +74,71 @@ async function safeUnlink(p) {
 }
 
 /**
+ * Resolve ffmpeg/ffprobe locations. yt-dlp's `-x` postprocessing needs BOTH
+ * (it shells to ffprobe to read the audio codec). A missing/broken ffprobe
+ * surfaces as "Postprocessing: WARNING: unable to obtain file audio codec
+ * with ffprobe" — the exact failure seen on transcribe jobs.
+ */
+function ffmpegPaths() {
+    const raw = config.ffmpegBin;
+    const ffmpeg = raw ? (path.isAbsolute(raw) ? raw : path.resolve(ROOT_DIR, raw)) : null;
+    const dir = ffmpeg ? path.dirname(ffmpeg) : null;
+    const ffprobe = dir ? path.join(dir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe') : null;
+    return { ffmpeg, ffprobe, dir };
+}
+
+export function ffprobeAvailable() {
+    const { ffprobe } = ffmpegPaths();
+    if (!ffprobe || !fs.existsSync(ffprobe)) return false;
+    try {
+        execFileSync(ffprobe, ['-version'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function isFfprobeFailure(message) {
+    return /ffprobe|audio codec|Postprocessing/i.test(message || '');
+}
+
+/**
+ * Count audio streams via ffprobe. Returns -1 when ffprobe itself is
+ * unavailable (caller treats as "unknown", not "no audio").
+ */
+function countAudioStreams(filePath) {
+    const { ffprobe } = ffmpegPaths();
+    if (!ffprobe || !fs.existsSync(ffprobe)) return -1;
+    try {
+        const out = execFileSync(
+            ffprobe,
+            ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', filePath],
+            { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        return out.split('\n').map((l) => l.trim()).filter(Boolean).length;
+    } catch {
+        return -1;
+    }
+}
+
+function convertToM4a(input, output) {
+    const { ffmpeg } = ffmpegPaths();
+    const bin = ffmpeg && fs.existsSync(ffmpeg) ? ffmpeg : 'ffmpeg';
+    return new Promise((resolve, reject) => {
+        const child = spawn(bin, ['-y', '-i', input, '-vn', '-c:a', 'aac', '-b:a', '128k', output], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr.on('data', (d) => { stderr += d.toString().slice(-2000); });
+        child.on('error', reject);
+        child.on('close', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`audio convert failed (${code}): ${stderr.slice(-500)}`));
+        });
+    });
+}
+
+/**
  * Build platform-specific extractor args for yt-dlp.
  * Different platforms need different extractor args to work reliably.
  */
@@ -131,8 +197,19 @@ function isYouTubeJob(job) {
 /**
  * Extract audio from a video URL using yt-dlp.
  * Downloads to a temp .m4a file and returns the file path.
+ * On ffprobe/postprocessing failure (e.g. muted Reddit videos, or a broken
+ * ffprobe binary) it retries as a plain best-audio download and converts
+ * manually — and reports a clear "no audio track" error when the source
+ * genuinely has no audio instead of leaking raw ffprobe text.
  */
 async function extractAudio(job) {
+    // Preflight: without ffprobe the `-x` postprocess path always dies with
+    // "unable to obtain file audio codec with ffprobe". Skip straight to the
+    // manual path and log the real cause for the operator.
+    if (!ffprobeAvailable()) {
+        logger.warn({ jobId: job.id }, 'ffprobe missing/broken — using manual audio download path');
+        return extractAudioManual(job);
+    }
     const outTpl = outTemplate(job.id, 'm4a');
     const args = [
         '--no-warnings',
@@ -162,6 +239,61 @@ async function extractAudio(job) {
 
     let lastFilename = null;
 
+    try {
+        const res = await runDownload(args, job.platform, {
+            onProgress: (p) => {
+                jobStore.update(job.id, {
+                    status: JobStatus.DOWNLOADING,
+                    progress: p.progress,
+                    speed: p.speed,
+                    eta: p.eta,
+                    downloaded: p.downloaded,
+                    total: p.total,
+                });
+            },
+            onFilename: (fn) => {
+                lastFilename = fn;
+            },
+        });
+
+        const target = resolveOutputFile(lastFilename || res.filename, job);
+        if (!target || !fs.existsSync(target)) {
+            throw Errors.DownloadFailed('Audio file not found after extraction');
+        }
+
+        return target;
+    } catch (err) {
+        // ffprobe/postprocessing failure: retry as a plain download + manual
+        // convert so muted sources and wobbly postprocessors get a clear
+        // verdict instead of raw yt-dlp stderr.
+        if (!isFfprobeFailure(err.message)) throw err;
+        logger.warn({ jobId: job.id, err: err.message }, 'audio postprocess failed, retrying manual path');
+        return extractAudioManual(job);
+    }
+}
+
+/**
+ * Manual fallback: download bestaudio/best with NO `-x` postprocessing, then
+ * verify audio streams with ffprobe and convert to m4a via ffmpeg ourselves.
+ */
+async function extractAudioManual(job) {
+    const outTpl = outTemplate(job.id, 'dl');
+    const { dir } = ffmpegPaths();
+    const args = [
+        '--no-warnings',
+        '--no-playlist',
+        '--newline',
+        '--no-mtime',
+        '--no-check-certificate',
+        ...buildExtractorArgs(job.platform),
+        '-o', outTpl,
+        '-f', 'bestaudio/best',
+        '--max-filesize', String(config.maxFileSize),
+        job.url,
+    ];
+    if (dir && fs.existsSync(dir)) args.unshift('--ffmpeg-location', dir);
+
+    let lastFilename = null;
     const res = await runDownload(args, job.platform, {
         onProgress: (p) => {
             jobStore.update(job.id, {
@@ -173,9 +305,7 @@ async function extractAudio(job) {
                 total: p.total,
             });
         },
-        onFilename: (fn) => {
-            lastFilename = fn;
-        },
+        onFilename: (fn) => { lastFilename = fn; },
     });
 
     const target = resolveOutputFile(lastFilename || res.filename, job);
@@ -183,7 +313,33 @@ async function extractAudio(job) {
         throw Errors.DownloadFailed('Audio file not found after extraction');
     }
 
-    return target;
+    const streams = countAudioStreams(target);
+    if (streams === 0) {
+        await safeUnlink(target);
+        throw Errors.ValidationError(
+            'This video has no audio track to transcribe (muted/GIF-style videos cannot be transcribed). Try a video with sound.',
+        );
+    }
+
+    // Already m4a/aac — Whisper accepts it directly.
+    if (/\.m4a$/i.test(target)) return target;
+
+    const safeId = sanitizeFilename(job.id).slice(0, 40);
+    const converted = path.join(config.tempDir, `${safeId}_${Date.now()}.manual.m4a`);
+    try {
+        await convertToM4a(target, converted);
+    } catch (err) {
+        // Conversion failed but source may still be readable — hand it over
+        // when it plausibly has audio; otherwise surface the clear verdict.
+        if (streams > 0 && fs.existsSync(target)) {
+            logger.warn({ jobId: job.id, err: err.message }, 'manual convert failed, using source file as-is');
+            return target;
+        }
+        await safeUnlink(target);
+        throw err;
+    }
+    await safeUnlink(target);
+    return converted;
 }
 
 /**
@@ -481,9 +637,10 @@ export async function transcribeAudio(job) {
     let audioPath = null;
 
     try {
-        // Step 1: Extract audio — same ytultra URL as video/music (fallback yt-dlp).
+        // Step 1: Extract audio with yt-dlp into our server (direct googlevideo
+        // URLs are IP-locked; only used when explicitly opted in).
         jobStore.update(job.id, { status: JobStatus.DOWNLOADING, progress: 0 });
-        if (ytultraEnabled() && isYouTubeJob(job)) {
+        if (ytultraDirectEnabled() && isYouTubeJob(job)) {
             try {
                 audioPath = await extractAudioViaYtultra(job);
             } catch (err) {
@@ -541,14 +698,21 @@ export async function transcribeAudio(job) {
 
         return jobStore.get(job.id);
     } catch (err) {
+        // Never leak raw ffprobe/yt-dlp stderr to the user — map it to the
+        // actionable verdict (the manual path already handles the no-audio
+        // case; this covers any residual postprocessing text).
+        let message = err.message || String(err);
+        if (isFfprobeFailure(message) && !/no audio track/i.test(message)) {
+            message = 'Audio extraction failed (ffprobe could not read the media). The video may be muted, or the server ffmpeg/ffprobe install is broken — check boot logs for the ffprobe version line.';
+        }
         jobStore.update(job.id, {
             status: JobStatus.FAILED,
-            error: err.message || String(err),
+            error: message,
             completedAt: Date.now(),
         });
         recordDownload(jobStore.get(job.id), 'failed').catch(() => {});
         logger.error({ jobId: job.id, err: err.message }, 'transcription failed');
-        throw err;
+        throw new Error(message);
     } finally {
         // Clean up the temp audio file
         if (audioPath) {

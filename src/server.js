@@ -50,6 +50,17 @@ async function boot() {
     } catch (err) {
       logger.error({ err: err.message, bin: config.ytdlpBin }, 'yt-dlp binary missing or not executable');
     }
+    // Transcribe/audio jobs die with "unable to obtain file audio codec with
+    // ffprobe" when ffprobe is missing — surface it at boot, not on first job.
+    import('./core/transcription.js').then(({ ffprobeAvailable }) => {
+      if (!ffprobeAvailable()) {
+        logger.error({ ffmpegBin: config.ffmpegBin }, 'ffprobe missing or not executable — transcribe/audio extraction will fail; re-run scripts/download-binaries.sh');
+      } else {
+        logger.info('ffprobe available');
+      }
+    }).catch((err) => {
+      logger.warn({ err: err.message }, 'ffprobe preflight check skipped');
+    });
     logger.info(
       { port: config.port, env: config.env, concurrency: config.maxConcurrentDownloads },
       'ytback server listening'
