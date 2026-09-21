@@ -50,6 +50,15 @@ async function boot() {
     } catch (err) {
       logger.error({ err: err.message, bin: config.ytdlpBin }, 'yt-dlp binary missing or not executable');
     }
+    // Video merges die with "ffmpeg exited with code -11" (segfault) and
+    // transcribe/audio with ffprobe errors when the static build is corrupt
+    // or partially downloaded — surface versions at boot, not on first job.
+    try {
+      const fv = execFileSync(config.ffmpegBin, ['-version'], { encoding: 'utf8', timeout: 15000 }).split('\n')[0].trim();
+      logger.info({ ffmpeg: fv }, 'ffmpeg binary version');
+    } catch (err) {
+      logger.error({ err: err.message, bin: config.ffmpegBin }, 'ffmpeg binary missing or not executable — video merges and audio extraction will fail');
+    }
     // Transcribe/audio jobs die with "unable to obtain file audio codec with
     // ffprobe" when ffprobe is missing — surface it at boot, not on first job.
     import('./core/transcription.js').then(({ ffprobeAvailable }) => {

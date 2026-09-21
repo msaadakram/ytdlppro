@@ -103,7 +103,7 @@ export async function downloadVideo(job) {
             ? formatId.trim()
             : buildVideoFormat(quality);
 
-    const buildArgs = (sel) => {
+    const buildArgs = (sel, { merge = true } = {}) => {
         const a = [
             '--no-warnings',
             '--no-playlist',
@@ -111,13 +111,19 @@ export async function downloadVideo(job) {
             '--no-mtime',
             '-o', outTpl,
             '-f', sel,
-            '--merge-output-format', container || 'mp4',
+            ...(merge ? ['--merge-output-format', container || 'mp4'] : []),
             '--max-filesize', String(config.maxFileSize),
             url,
         ];
         maybeFfmpegLocation(a);
         return a;
     };
+
+    // ffmpeg exit codes from yt-dlp, e.g. "ERROR: ffmpeg exited with code -11"
+    // (-11 = SIGSEGV: the binary segfaulted mid-merge — corrupt static build,
+    // CPU-incompatible instructions, or a mangled stream). A single-file
+    // format needs NO ffmpeg merge, so it sidesteps the crash entirely.
+    const isFfmpegCrash = (message) => /ffmpeg exited with code/i.test(message || '');
 
     try {
         return await runDownloadTask(job, buildArgs(format), { type: 'video' });
@@ -130,6 +136,20 @@ export async function downloadVideo(job) {
         if (format !== 'bestvideo*+bestaudio/best' && isFormatUnavailableError(err.message)) {
             logger.warn({ jobId: job.id, format, err: err.message }, 'video format unavailable; retrying with best');
             return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best'), { type: 'video' });
+        }
+        // ffmpeg crashed during merge (seen on Kick: code -11 segfault).
+        // Retry as a single pre-muxed file — no merge, no ffmpeg.
+        if (isFfmpegCrash(err.message)) {
+            const single = (container || 'mp4') === 'mp4' ? 'best[ext=mp4]/best' : 'best';
+            logger.warn({ jobId: job.id, err: err.message }, 'ffmpeg merge crashed; retrying single-file (no merge)');
+            try {
+                return await runDownloadTask(job, buildArgs(single, { merge: false }), { type: 'video' });
+            } catch (retryErr) {
+                throw Errors.DownloadFailed(
+                    `Video merge crashed on the server (ffmpeg ${/code (-?\d+)/.exec(err.message)?.[1] || 'error'}) and the single-file fallback also failed (${retryErr.message}). ` +
+                    `Operator: the static ffmpeg binary may be corrupt — re-run scripts/download-binaries.sh and check boot logs for the ffmpeg version line.`,
+                );
+            }
         }
         throw err;
     }
