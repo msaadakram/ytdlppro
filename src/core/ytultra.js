@@ -21,9 +21,17 @@ export function ytultraEnabled() {
  */
 export async function fetchYtultraRaw(url) {
   const endpoint = apiUrl();
+  // Browser headers: the API 403s bare non-browser clients (e.g. Python-urllib).
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Origin: 'https://www.downforge.me',
+      Referer: 'https://www.downforge.me/',
+    },
     body: JSON.stringify({ url }),
     signal: AbortSignal.timeout(timeoutMs()),
   });
@@ -154,10 +162,20 @@ export async function resolveYtultraDirectUrl(url, { quality, formatId, wantAudi
  * Stream a direct googlevideo URL to disk with progress + size guard.
  */
 export async function downloadDirectToFile(directUrl, destPath, { onProgress, maxBytes } = {}) {
+  // googlevideo redirector links are IP-locked (403 off-network) and 302 to the
+  // nearest edge — send full browser headers + Referer so edge checks pass.
   const res = await fetch(directUrl, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+    redirect: 'follow',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      Accept: '*/*',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Referer: 'https://www.youtube.com/',
+      Origin: 'https://www.youtube.com',
+    },
     signal: AbortSignal.timeout(Math.max(config.maxDownloadTime * 1000, 60000)),
   });
+  if (res.status === 403) throw new Error('direct download HTTP 403 (stream URL is IP-locked or expired — will fall back to yt-dlp)');
   if (!res.ok || !res.body) throw new Error(`direct download HTTP ${res.status}`);
   const total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
   if (maxBytes && total > maxBytes) throw new Error(`File exceeds max size`);

@@ -172,7 +172,15 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
         formatId: format_id, quality, container: container || 'mp4',
         title: ytTitle || 'video', userId: req.user?.id || null, source: 'ytultra',
       });
-      downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+      downloadQueue.add(async () => {
+        try {
+          await downloadViaDirectUrl(job, directUrl);
+        } catch (directErr) {
+          logger.warn({ jobId: job.id, err: directErr.message }, 'ytultra universal video failed (likely 403), falling back to yt-dlp');
+          jobStore.update(job.id, { status: JobStatus.QUEUED, error: null, progress: 0 });
+          await downloadVideo(job);
+        }
+      }).catch((err) => {
         jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
       });
       res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'video', status: 'started', source: 'ytultra' } });
@@ -241,7 +249,15 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
         format: format || 'mp3', quality: String(quality || '320'),
         title: ytTitle || 'audio', userId: req.user?.id || null, source: 'ytultra',
       });
-      downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+      downloadQueue.add(async () => {
+        try {
+          await downloadViaDirectUrl(job, directUrl);
+        } catch (directErr) {
+          logger.warn({ jobId: job.id, err: directErr.message }, 'ytultra universal music failed (likely 403), falling back to yt-dlp');
+          jobStore.update(job.id, { status: JobStatus.QUEUED, error: null, progress: 0 });
+          await downloadAudio(job);
+        }
+      }).catch((err) => {
         jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
       });
       res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'audio', status: 'started', source: 'ytultra' } });

@@ -134,11 +134,20 @@ export const downloadYouTubeVideo = wrapAsync(async (req, res) => {
     const { url, formatId, quality, container } = req.validated;
 
     // Fast path: ytultra direct URL → server streams to /download/* (same job contract).
+    // googlevideo URLs are IP-locked and can 403 off-network → fall back to yt-dlp in-queue.
     if (ytultraEnabled()) {
         try {
             const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { quality, formatId, wantAudio: false });
             const job = jobStore.create({ type: 'video', platform: 'youtube', url, formatId, quality, container, title: ytTitle || 'video', userId: req.user?.id || null, source: 'ytultra' });
-            downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+            downloadQueue.add(async () => {
+                try {
+                    await downloadViaDirectUrl(job, directUrl);
+                } catch (directErr) {
+                    logger.warn({ jobId: job.id, err: directErr.message }, 'ytultra direct video failed (likely 403 IP-lock), falling back to yt-dlp');
+                    jobStore.update(job.id, { status: JobStatus.QUEUED, error: null, progress: 0 });
+                    await downloadVideo(job);
+                }
+            }).catch((err) => {
                 jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
             });
             return res.status(202).json({ success: true, data: { jobId: job.id, platform: 'youtube', status: 'started', source: 'ytultra' } });
@@ -174,11 +183,20 @@ export const downloadYouTubeAudio = wrapAsync(async (req, res) => {
     const { url, format, quality } = req.validated;
 
     // Fast path: ytultra m4a direct → transcode to mp3/etc via ffmpeg (same job contract).
+    // IP-locked 403s fall back to yt-dlp in-queue so music never hard-fails.
     if (ytultraEnabled()) {
         try {
             const { directUrl, title: ytTitle } = await resolveYtultraDirectUrl(url, { wantAudio: true });
             const job = jobStore.create({ type: 'audio', platform: 'youtube', url, format, quality, title: ytTitle || 'audio', userId: req.user?.id || null, source: 'ytultra' });
-            downloadQueue.add(() => downloadViaDirectUrl(job, directUrl)).catch((err) => {
+            downloadQueue.add(async () => {
+                try {
+                    await downloadViaDirectUrl(job, directUrl);
+                } catch (directErr) {
+                    logger.warn({ jobId: job.id, err: directErr.message }, 'ytultra direct music failed (likely 403 IP-lock), falling back to yt-dlp');
+                    jobStore.update(job.id, { status: JobStatus.QUEUED, error: null, progress: 0 });
+                    await downloadAudio(job);
+                }
+            }).catch((err) => {
                 jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
             });
             return res.status(202).json({ success: true, data: { jobId: job.id, platform: 'youtube', status: 'started', source: 'ytultra' } });
