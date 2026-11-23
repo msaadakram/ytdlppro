@@ -11,3 +11,7 @@ coverage/
 
 # runtime data (mongo-backed; cookie files regenerated)
 data/
+
+# Python bytecode (yt-dlp plugin runtime artifacts)
+__pycache__/
+*.pyc
