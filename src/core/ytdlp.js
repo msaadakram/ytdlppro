@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 import { Errors } from '../utils/HttpError.js';
@@ -65,6 +66,20 @@ function proxyArgs() {
         return ['--proxy', config.ytdlpProxy.trim()];
     }
     return [];
+}
+
+/**
+ * Repo-local yt-dlp extractor plugins (fixes extractors that upstream has
+ * not yet updated — e.g. Snapchat Spotlight moved off __NEXT_DATA__).
+ *
+ * Plugin layout: <repo>/plugins/yt_dlp_plugins/extractor/*.py
+ * yt-dlp's `--plugin-dirs DIR` iterates DIR's *entries* and looks for
+ * `<entry>/yt_dlp_plugins`, so we pass the repo root (which contains
+ * `plugins/`) rather than the plugins folder itself.
+ */
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+function pluginArgs() {
+    return ['--plugin-dirs', REPO_ROOT];
 }
 
 /**
@@ -136,6 +151,7 @@ export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadT
             '--no-playlist',
             '--dump-single-json',
             '--no-check-certificate',
+            ...pluginArgs(),
             ...proxyArgs(),
             ...sleepArgs(platform),
             ...buildExtractorArgs(platform, client || undefined),
@@ -276,6 +292,7 @@ function swapPlayerClient(args, client) {
  * On YouTube bot challenges, retries with fallback player clients.
  */
 export async function runDownload(args, platform, { onProgress, onFilename, timeoutMs = config.maxDownloadTime * 1000 } = {}) {
+    if (!args.includes('--plugin-dirs')) args.unshift(...pluginArgs());
     const hasExtractorArgs = args.includes('--extractor-args');
     if (!hasExtractorArgs) {
         args.unshift('--extractor-args', 'youtube:player_client=android,web');
