@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,6 +15,41 @@ function commaList(value, fallback = []) {
 
 function resolveDir(p) {
   return path.isAbsolute(p) ? p : path.resolve(ROOT, p);
+}
+
+/** Locate a bare command name on PATH (returns an absolute path or null). */
+function findOnPath(name) {
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (fs.statSync(candidate).isFile()) {
+          fs.accessSync(candidate, fs.constants.X_OK);
+          return candidate;
+        }
+      } catch { /* keep looking */ }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve an external binary. Precedence:
+ *   1. explicit YTDLP_BIN/FFMPEG_BIN (bare names are looked up on PATH),
+ *   2. the repo-local binary installed by scripts/download-binaries.sh,
+ *   3. a binary on PATH (so a server that skipped postinstall still works),
+ *   4. the bundled path (so the boot error points at the expected location).
+ */
+function resolveBinary(explicit, bundled, name) {
+  const value = (explicit || '').trim();
+  if (value) {
+    if (path.isAbsolute(value) || value.includes(path.sep)) return value;
+    return findOnPath(value) || value;
+  }
+  if (fs.existsSync(bundled)) return bundled;
+  return findOnPath(name) || bundled;
 }
 
 /** Parse an int env var with fallback + range clamp. NaN/out-of-range → fallback. */
@@ -40,8 +76,8 @@ export const config = {
 
   autoDeleteMinutes: num(process.env.AUTO_DELETE_MINUTES, 60, 1, 10080),
 
-  ytdlpBin: process.env.YTDLP_BIN || path.resolve(ROOT, 'bin', 'yt-dlp'),
-  ffmpegBin: process.env.FFMPEG_BIN || path.resolve(ROOT, 'bin', 'ffmpeg', 'ffmpeg'),
+  ytdlpBin: resolveBinary(process.env.YTDLP_BIN, path.resolve(ROOT, 'bin', 'yt-dlp'), 'yt-dlp'),
+  ffmpegBin: resolveBinary(process.env.FFMPEG_BIN, path.resolve(ROOT, 'bin', 'ffmpeg', 'ffmpeg'), 'ffmpeg'),
 
   // Egress proxy for yt-dlp (Heroku dynos share flagged AWS IPs; a static or
   // residential proxy gives YouTube a clean/trusted source IP).

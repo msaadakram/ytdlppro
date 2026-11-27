@@ -9,8 +9,8 @@ No frontend. REST only. Supports **YouTube**, **TikTok**, **Instagram**, **Faceb
 ## Requirements
 
 - Node.js >= 20 LTS (tested on 24.x)
-- `yt-dlp` on PATH (or set `YTDLP_BIN`)
-- `ffmpeg` + `ffprobe` on PATH (or set `FFMPEG_BIN`)
+- `yt-dlp` — bundled into `bin/` by `npm install`, or on PATH / `YTDLP_BIN`
+- `ffmpeg` + `ffprobe` — bundled into `bin/ffmpeg/`, or on PATH / `FFMPEG_BIN`
 
 ```bash
 yt-dlp --version
@@ -48,8 +48,8 @@ Server listens on `http://localhost:4000` by default.
 | `MAX_DOWNLOAD_TIME` | `1800` | Per-download timeout in seconds |
 | `MAX_CONCURRENT_DOWNLOADS` | `3` | Queue concurrency |
 | `AUTO_DELETE_MINUTES` | `60` | Job + file TTL |
-| `YTDLP_BIN` | `yt-dlp` | Path to yt-dlp binary |
-| `FFMPEG_BIN` | `ffmpeg` | Path to ffmpeg binary |
+| `YTDLP_BIN` | bundled `bin/yt-dlp`, else `yt-dlp` on PATH | Path to yt-dlp binary |
+| `FFMPEG_BIN` | bundled `bin/ffmpeg/ffmpeg`, else `ffmpeg` on PATH | Path to ffmpeg binary |
 | `COOKIES_FILE` | — | Path to a Netscape cookies.txt file (checked on disk) |
 | `YOUTUBE_COOKIES` | — | Base64-encoded Netscape cookies.txt; materialized to disk at boot. Recommended on Heroku to keep login cookies out of git. Set with `heroku config:set YOUTUBE_COOKIES="$(base64 -w0 cookies.txt)" -a <app>` |
 | `COOKIES_FROM_BROWSER` | — | Browser name to extract cookies from (e.g. `chrome`, `firefox`) |
@@ -254,6 +254,7 @@ temp/                  yt-dlp working dir
 - Run behind a reverse proxy (nginx/caddy) for TLS and to enforce body-size limits.
 - In production set `NODE_ENV=production` so stack traces are hidden.
 - yt-dlp needs periodic updates — `yt-dlp -U` (or your package manager) on a schedule.
+- Repo-local yt-dlp extractor plugins live in `plugins/yt_dlp_plugins/extractor/` and are loaded via `--plugin-dirs`. `kick_vod_fallback.py` keeps Kick VODs working on older yt-dlp builds whose bundled extractor still calls Kick's retired `/api/v1/video/<id>` endpoint.
 - For multi-instance deployments, swap the in-memory `jobStore` for Redis and the local `p-queue` for BullMQ. The core layer is the only consumer of `jobStore`, so the change is localized.
 - Consider a CDN / presigned object storage for the `/download/:filename` path if egress is high.
 

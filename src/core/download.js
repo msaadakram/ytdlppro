@@ -20,6 +20,8 @@ const AUDIO_BITRATES = {
 
 export const VIDEO_QUALITIES = Object.freeze({
     '144p': 144,
+    // Kick exposes 160p instead of 144p; keep it selectable by quality label.
+    '160p': 160,
     '240p': 240,
     '360p': 360,
     '480p': 480,

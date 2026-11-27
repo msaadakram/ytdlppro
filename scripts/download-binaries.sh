@@ -15,6 +15,20 @@ YTDLP_UPDATE_DAYS="${YTDLP_UPDATE_DAYS:-14}"
 yt_dlp_stale() {
   [ ! -f "$YTDLP_PATH" ] && return 0
   [ -z "$YTDLP_UPDATE_DAYS" ] || [ "$YTDLP_UPDATE_DAYS" = "0" ] && return 1
+
+  # Trust the release date embedded in --version over file mtime: deploy
+  # pipelines can copy a months-old binary with a fresh timestamp, and a
+  # stale extractor is exactly what breaks Kick/YouTube.
+  local version version_epoch cutoff
+  version="$("$YTDLP_PATH" --version 2>/dev/null | head -n1)"
+  if [[ "$version" =~ ^([0-9]{4})\.([0-9]{2})\.([0-9]{2}) ]]; then
+    version_epoch=$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}" +%s 2>/dev/null || true)
+    if [ -n "$version_epoch" ]; then
+      cutoff=$(( $(date -u +%s) - YTDLP_UPDATE_DAYS * 86400 ))
+      [ "$version_epoch" -lt "$cutoff" ] && return 0
+    fi
+  fi
+
   # find prints the path when mtime is older than N days
   [ -n "$(find "$YTDLP_PATH" -mtime "+$YTDLP_UPDATE_DAYS" -print 2>/dev/null)" ]
 }
