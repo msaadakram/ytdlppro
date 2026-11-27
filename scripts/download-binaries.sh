@@ -46,24 +46,42 @@ fi
 # A corrupt/partial static build segfaults on every invocation (yt-dlp then
 # reports "ffmpeg exited with code -11" on merges AND fixups). Existence is
 # not enough — verify both binaries actually RUN, re-download when broken.
-FFMPEG_URL="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
+#
+# Version matters too: the old johnvansickle 7.0.2 static build passes
+# `-version` but segfaults on Kick's HLS manifests. BtbN's current static
+# builds (8/9+) handle the same stream. Require major >= 8.
+FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz"
 FFMPEG_DIR="$BIN_DIR/ffmpeg"
 
 ffmpeg_healthy() {
-  [ -x "$FFMPEG_DIR/ffmpeg" ] && [ -x "$FFMPEG_DIR/ffprobe" ] \
-    && "$FFMPEG_DIR/ffmpeg" -version >/dev/null 2>&1 \
-    && "$FFMPEG_DIR/ffprobe" -version >/dev/null 2>&1
+  [ -x "$FFMPEG_DIR/ffmpeg" ] && [ -x "$FFMPEG_DIR/ffprobe" ] || return 1
+  local version major
+  version="$("$FFMPEG_DIR/ffmpeg" -version 2>/dev/null | head -n1)" || return 1
+  major=$(printf '%s\n' "$version" | sed -nE 's/.*version n?([0-9]+)\..*/\1/p')
+  [ -n "$major" ] && [ "$major" -ge 8 ] || return 1
+  "$FFMPEG_DIR/ffprobe" -version >/dev/null 2>&1
 }
 
 if ! ffmpeg_healthy; then
-  echo "Downloading ffmpeg (missing or failed health check)..."
+  echo "Downloading ffmpeg (missing, too old, or failed health check)..."
   rm -rf "$FFMPEG_DIR"
-  TMP_TAR=$(mktemp)
-  curl -fsSL "$FFMPEG_URL" -o "$TMP_TAR"
-  tar -xf "$TMP_TAR" -C "$BIN_DIR"
-  mv "$BIN_DIR"/ffmpeg-*-static "$FFMPEG_DIR"
+  TMP_DIR=$(mktemp -d)
+  TMP_TAR="$TMP_DIR/ffmpeg.tar.xz"
+  curl -fsSL --retry 3 --retry-delay 2 --max-time 300 "$FFMPEG_URL" -o "$TMP_TAR"
+  tar -xf "$TMP_TAR" -C "$TMP_DIR"
+  SRC_DIR=$(find "$TMP_DIR" -maxdepth 1 -type d -name 'ffmpeg-*' | head -n1)
+  if [ -z "$SRC_DIR" ]; then
+    echo "ERROR: ffmpeg archive did not contain an ffmpeg-* directory" >&2
+    rm -rf "$TMP_DIR"
+    exit 1
+  fi
+  mkdir -p "$FFMPEG_DIR"
+  cp "$SRC_DIR/bin/ffmpeg" "$SRC_DIR/bin/ffprobe" "$FFMPEG_DIR/"
+  if [ -f "$SRC_DIR/LICENSE.txt" ]; then
+    cp "$SRC_DIR/LICENSE.txt" "$FFMPEG_DIR/"
+  fi
   chmod +x "$FFMPEG_DIR/ffmpeg" "$FFMPEG_DIR/ffprobe"
-  rm -f "$TMP_TAR"
+  rm -rf "$TMP_DIR"
   if ffmpeg_healthy; then
     echo "ffmpeg installed at $FFMPEG_DIR/ffmpeg ($("$FFMPEG_DIR/ffmpeg" -version 2>/dev/null | head -1))"
   else
