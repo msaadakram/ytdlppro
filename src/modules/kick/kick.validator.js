@@ -12,6 +12,15 @@ const qualityLabel = z
     .enum(['best', 'worst', ...Object.keys(VIDEO_QUALITIES)])
     .optional();
 
+// Live streams have no natural end. Require a bounded recording window so a
+// job cannot run forever (or until the queue timeout kills a partial file).
+const liveDuration = z.coerce
+    .number()
+    .int()
+    .min(5)
+    .max(86400)
+    .optional();
+
 export const kickInfoSchema = z.object({
     url: urlField,
 });
@@ -22,12 +31,19 @@ export const kickVideoDownloadSchema = z
         format_id: z.string().trim().max(120).optional(),
         quality: qualityLabel,
         container: z.enum(VIDEO_CONTAINERS).optional(),
+        live_duration: liveDuration,
     })
     .refine((d) => !(d.format_id && d.quality), {
         message: 'Provide either format_id OR quality, not both',
         path: ['quality'],
     })
-    .transform((d) => ({ url: d.url, formatId: d.format_id, quality: d.quality, container: d.container }));
+    .transform((d) => ({
+        url: d.url,
+        formatId: d.format_id,
+        quality: d.quality,
+        container: d.container,
+        liveDuration: d.live_duration,
+    }));
 
 export const kickAudioDownloadSchema = z.object({
     url: urlField,

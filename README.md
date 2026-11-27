@@ -169,6 +169,24 @@ Starts a background video download. Returns `202 { jobId, platform: "<platform>"
 Body: `{ "url": "...", "format": "mp3", "quality": "320" }`
 Starts a background audio-only download. Returns `202 { jobId, platform: "<platform>", status: "started" }`.
 
+#### Live Kick streams
+
+`POST /api/kick/download` also accepts a live channel URL (`https://kick.com/<channel>`).
+A live stream has no natural end, so `live_duration` (seconds) is required. The
+server records that many seconds from the live edge, then returns a normal
+completed job/file:
+
+```json
+{ "url": "https://kick.com/<channel>", "quality": "720p", "live_duration": 60 }
+```
+
+`live_duration` must be between 5 seconds and `MAX_DOWNLOAD_TIME - 120`
+(default max: 1680 seconds). `POST /api/kick/info` reports `isLive` and
+`liveStatus` so clients can detect live channels before downloading.
+
+Live HLS recording requires ffmpeg 8+; `scripts/download-binaries.sh` installs a
+current BtbN static build (the older 7.0.2 build segfaults on Kick HLS).
+
 ---
 
 ### Job Tracking (shared)

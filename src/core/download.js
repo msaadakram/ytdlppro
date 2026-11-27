@@ -93,7 +93,13 @@ function outTemplate(jobId, ext) {
  * otherwise resolve by `quality` label (360p..4k) via buildVideoFormat.
  */
 export async function downloadVideo(job) {
-    const { url, formatId, quality, container } = job;
+    const { url, formatId, quality, container, liveDuration } = job;
+    const liveSeconds = Number(liveDuration);
+    const isLiveRecording = Number.isInteger(liveSeconds) && liveSeconds > 0;
+    // Live HLS has no known duration. Record exactly N seconds with ffmpeg's
+    // input-side -t, then let yt-dlp finalize the MP4. Allow extra wall-clock
+    // time for buffered segments and the final remux.
+    const timeoutMs = isLiveRecording ? (liveSeconds + 180) * 1000 : undefined;
     // formatId is interpolated into yt-dlp `-f` — strict allowlist blocks
     // shell/flag injection via crafted format strings.
     if (formatId && formatId.trim() && !/^[A-Za-z0-9_+\/\-\[\]:<>=@~.,*?()| ]+$/.test(formatId.trim())) {
@@ -119,6 +125,13 @@ export async function downloadVideo(job) {
             // fully out of the loop.
             ...(noFixup ? ['--fixup', 'never'] : []),
             '--max-filesize', String(config.maxFileSize),
+            // Live streams need ffmpeg (HLS is an endless manifest). `-t` on
+            // the input side stops after N seconds; yt-dlp then remuxes the
+            // captured segments into the requested container.
+            ...(isLiveRecording ? [
+                '--downloader', 'ffmpeg',
+                '--downloader-args', `ffmpeg_i:-t ${liveSeconds}`,
+            ] : []),
             url,
         ];
         maybeFfmpegLocation(a);
@@ -132,7 +145,7 @@ export async function downloadVideo(job) {
     const isFfmpegCrash = (message) => /ffmpeg exited with code/i.test(message || '');
 
     try {
-        return await runDownloadTask(job, buildArgs(format), { type: 'video' });
+        return await runDownloadTask(job, buildArgs(format), { type: 'video', timeoutMs });
     } catch (err) {
         // The requested selector exists in info but yields nothing at fetch
         // time (split-only manifests, Shorts variants, geo-rotated CDNs…).
@@ -141,17 +154,18 @@ export async function downloadVideo(job) {
         // the user picked the format from.
         if (format !== 'bestvideo*+bestaudio/best' && isFormatUnavailableError(err.message)) {
             logger.warn({ jobId: job.id, format, err: err.message }, 'video format unavailable; retrying with best');
-            return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best'), { type: 'video' });
+            return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best'), { type: 'video', timeoutMs });
         }
         // ffmpeg crashed (seen on Kick: code -11 segfault on merge AND on
         // fragment fixup — i.e. the binary segfaults on any invocation).
         // Retry as a single pre-muxed file with `--fixup never`: no merge,
-        // no fixup, ffmpeg never executed.
-        if (isFfmpegCrash(err.message)) {
+        // no fixup, ffmpeg never executed. Live recordings must keep ffmpeg,
+        // so skip this fallback for them.
+        if (isFfmpegCrash(err.message) && !isLiveRecording) {
             const single = (container || 'mp4') === 'mp4' ? 'best[ext=mp4]/best' : 'best';
             logger.warn({ jobId: job.id, err: err.message }, 'ffmpeg crashed; retrying single-file with --fixup never (ffmpeg fully bypassed)');
             try {
-                return await runDownloadTask(job, buildArgs(single, { merge: false, noFixup: true }), { type: 'video' });
+                return await runDownloadTask(job, buildArgs(single, { merge: false, noFixup: true }), { type: 'video', timeoutMs });
             } catch (retryErr) {
                 throw Errors.DownloadFailed(
                     `Video merge crashed on the server (ffmpeg ${/code (-?\d+)/.exec(err.message)?.[1] || 'error'}) and the single-file fallback also failed (${retryErr.message}). ` +
@@ -213,7 +227,7 @@ export async function downloadAudio(job) {
     }
 }
 
-async function runDownloadTask(job, args, { type }) {
+async function runDownloadTask(job, args, { type, timeoutMs }) {
     jobStore.update(job.id, { status: JobStatus.DOWNLOADING, startedAt: Date.now() });
     logger.info({ jobId: job.id, type }, 'download started');
 
@@ -221,6 +235,7 @@ async function runDownloadTask(job, args, { type }) {
 
     try {
         const res = await runDownload(args, job.platform, {
+            timeoutMs,
             onProgress: (p) => {
                 jobStore.update(job.id, {
                     status: JobStatus.DOWNLOADING,

@@ -4,6 +4,8 @@ import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
 import { formatBytes, formatDuration } from '../../utils/format.js';
 import { wrapAsync } from '../../middlewares/error.js';
+import { config } from '../../config/index.js';
+import { Errors } from '../../utils/HttpError.js';
 
 /* ─── helpers ─── */
 
@@ -51,6 +53,9 @@ export const getKickInfo = wrapAsync(async (req, res) => {
         uploadDate: info.upload_date || info.timestamp ? new Date(info.timestamp * 1000).toISOString() : null,
         description: info.description,
         viewCount: info.view_count,
+        isLive: Boolean(info.is_live || info.live_status === 'is_live'),
+        liveStatus: info.live_status || null,
+        concurrentViewCount: info.concurrent_view_count ?? null,
         extractor: info.extractor_key,
         videoFormats: formats.filter(isVideo).map(mapFormat),
         audioFormats: formats.filter(isAudio).map(mapFormat),
@@ -62,17 +67,42 @@ export const getKickInfo = wrapAsync(async (req, res) => {
 });
 
 export const downloadKickVideo = wrapAsync(async (req, res) => {
-    const { url, formatId, quality, container } = req.validated;
+    const { url, formatId, quality, container, liveDuration } = req.validated;
 
+    let info = null;
     let title;
     try {
-        const info = await fetchInfo(url, 'kick');
+        info = await fetchInfo(url, 'kick');
         title = info.title || info.description || 'kick-video';
     } catch {
         title = 'kick-video';
     }
 
-    const job = jobStore.create({ type: 'video', platform: 'kick', url, formatId, quality, container, title, userId: req.user?.id || null });
+    const isLive = Boolean(info?.is_live || info?.live_status === 'is_live');
+    if (isLive && !liveDuration) {
+        throw Errors.ValidationError(
+            'This is a live Kick stream. Add live_duration (seconds) to record a bounded segment, e.g. {"live_duration": 60}.',
+        );
+    }
+    const maxLiveDuration = Math.max(5, config.maxDownloadTime - 120);
+    if (isLive && liveDuration > maxLiveDuration) {
+        throw Errors.ValidationError(
+            `live_duration is too long for this server (max ${maxLiveDuration}s; raise MAX_DOWNLOAD_TIME to record longer).`,
+        );
+    }
+
+    const job = jobStore.create({
+        type: 'video',
+        platform: 'kick',
+        url,
+        formatId,
+        quality,
+        container,
+        liveDuration: isLive ? liveDuration : undefined,
+        isLive,
+        title,
+        userId: req.user?.id || null,
+    });
 
     downloadQueue
         .add(() => downloadVideo(job))
