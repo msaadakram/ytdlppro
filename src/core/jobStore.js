@@ -66,6 +66,12 @@ class JobStore {
         const job = this.jobs.get(id);
         if (!job) return null;
         Object.assign(job, patch);
+        // TTL starts when the job finishes, not when it was created — a long
+        // VOD can take hours and must not expire while yt-dlp is still running.
+        if (patch.status === JobStatus.COMPLETED || patch.status === JobStatus.FAILED) {
+            job.completedAt = job.completedAt || Date.now();
+            job.expiresAt = job.completedAt + ttlMs();
+        }
         return job;
     }
 
@@ -81,13 +87,20 @@ class JobStore {
     collectExpired() {
         const now = Date.now();
         const expired = [];
+        const active = new Set([JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.PROCESSING]);
+        // Hard cap for active jobs: normal downloads finish (or are killed by
+        // the queue timeout) well before this. It only catches stuck jobs.
+        const hardCapMs = ttlMs() + config.maxDownloadTime * 1000;
         for (const job of this.jobs.values()) {
-            if (job.expiresAt && job.expiresAt < now) {
-                if (job.status !== JobStatus.EXPIRED) {
-                    job.status = JobStatus.EXPIRED;
-                }
-                expired.push(job);
+            if (!job.expiresAt || job.expiresAt >= now) continue;
+            if (active.has(job.status)) {
+                const hardCap = (job.createdAt || now) + hardCapMs;
+                if (now < hardCap) continue;
             }
+            if (job.status !== JobStatus.EXPIRED) {
+                job.status = JobStatus.EXPIRED;
+            }
+            expired.push(job);
         }
         return expired;
     }
