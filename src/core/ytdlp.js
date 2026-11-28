@@ -326,7 +326,10 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     // is installed. Live HLS already uses ffmpeg; don't override explicit
     // `--downloader ffmpeg`. Premuxed vs split selection still applies.
     if (platform === 'youtube' && !args.includes('--downloader')) {
-        args.unshift('--downloader', 'aria2c');
+        args.unshift(
+            '--downloader', 'aria2c',
+            '--downloader-args', 'aria2c:--timeout=120 --connect-timeout=120 --max-tries=5 --retry-wait=3',
+        );
     }
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
