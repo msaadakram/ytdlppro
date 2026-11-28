@@ -57,11 +57,16 @@ function stageCookieArgs(args, platform) {
 }
 
 /**
- * Egress proxy args for yt-dlp. Heroku dynos share flagged AWS IPs, so all
- * YouTube traffic can be routed through a static/residential proxy instead.
- * Reads config.ytdlpProxy (YTDLP_PROXY, else FIXIE_URL/QUOTAGUARDSTATIC_URL).
+ * Egress proxy args for yt-dlp.
+ *
+ * YouTube blocks flagged datacenter IPs, so YouTube traffic can be routed
+ * through Tor/a static/residential proxy. The proxy is intentionally scoped
+ * to `platform === 'youtube'`; Kick, Twitch, Vimeo, etc. must NOT be routed
+ * through this slow anti-bot proxy. Reads config.ytdlpProxy (YTDLP_PROXY,
+ * else FIXIE_URL/QUOTAGUARDSTATIC_URL).
  */
-function proxyArgs() {
+function proxyArgs(platform) {
+    if (platform !== 'youtube') return [];
     if (config.ytdlpProxy && config.ytdlpProxy.trim()) {
         return ['--proxy', config.ytdlpProxy.trim()];
     }
@@ -170,7 +175,7 @@ export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadT
             '--dump-single-json',
             '--no-check-certificate',
             ...pluginArgs(),
-            ...proxyArgs(),
+            ...proxyArgs(platform),
             ...sleepArgs(platform),
             ...jsRuntimeArgs(),
             ...buildExtractorArgs(platform, client || undefined),
@@ -320,7 +325,7 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     if (!hasExtractorArgs) {
         args.unshift('--extractor-args', 'generic:impersonate');
     }
-    if (!args.includes('--proxy')) args.unshift(...proxyArgs());
+    if (!args.includes('--proxy')) args.unshift(...proxyArgs(platform));
     if (!args.includes('--js-runtimes')) args.unshift(...jsRuntimeArgs());
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
