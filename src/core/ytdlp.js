@@ -322,15 +322,6 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     }
     if (!args.includes('--proxy')) args.unshift(...proxyArgs());
     if (!args.includes('--js-runtimes')) args.unshift(...jsRuntimeArgs());
-    // Speed: use aria2c's multi-connection downloader for YouTube VOD when it
-    // is installed. Live HLS already uses ffmpeg; don't override explicit
-    // `--downloader ffmpeg`. Premuxed vs split selection still applies.
-    if (platform === 'youtube' && !args.includes('--downloader')) {
-        args.unshift(
-            '--downloader', 'aria2c',
-            '--downloader-args', 'aria2c:--timeout=120 --connect-timeout=120 --max-tries=5 --retry-wait=3',
-        );
-    }
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
