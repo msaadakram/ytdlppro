@@ -150,6 +150,16 @@ function sleepArgs(platform) {
     return [];
 }
 
+/**
+ * YouTube ships EJS player challenges. Without a JavaScript runtime, yt-dlp
+ * can expose only storyboards / no downloadable formats. Heroku includes
+ * Node, and this app already runs on Node, so explicitly use it. (`deno`
+ * is yt-dlp's default, but it is not always installed.)
+ */
+function jsRuntimeArgs() {
+    return ['--js-runtimes', `node:${process.execPath}`];
+}
+
 export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadTime * 1000 } = {}) {
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
@@ -162,6 +172,7 @@ export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadT
             ...pluginArgs(),
             ...proxyArgs(),
             ...sleepArgs(platform),
+            ...jsRuntimeArgs(),
             ...buildExtractorArgs(platform, client || undefined),
             url,
         ];
@@ -310,6 +321,7 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
         args.unshift('--extractor-args', 'generic:impersonate');
     }
     if (!args.includes('--proxy')) args.unshift(...proxyArgs());
+    if (!args.includes('--js-runtimes')) args.unshift(...jsRuntimeArgs());
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
