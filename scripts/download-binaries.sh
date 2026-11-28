@@ -50,7 +50,7 @@ fi
 # Version matters too: the old johnvansickle 7.0.2 static build passes
 # `-version` but segfaults on Kick's HLS manifests. BtbN's current static
 # builds (8/9+) handle the same stream. Require major >= 8.
-FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz"
+FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz"
 FFMPEG_DIR="$BIN_DIR/ffmpeg"
 
 ffmpeg_healthy() {
