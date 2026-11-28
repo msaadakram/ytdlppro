@@ -42,15 +42,22 @@ export function supportedVideoQualities() {
 
 /**
  * Build a yt-dlp format selector for a quality label.
- * Prefers a video+audio merge capped at the requested height, falling back
- * to a single best file at that height.
+ *
+ * Resolution is applied with `-S res:<n>` rather than a height cap. Portrait
+ * Shorts are rotated (240p is 240x426, 720p is 720x1280), so `height<=240`
+ * matches nothing and the download fails even though the format exists.
+ * yt-dlp's `res` field uses the smaller dimension, which works for both
+ * landscape and portrait videos.
  */
 function buildVideoFormat(quality) {
     if (!quality || quality === 'best') return 'bestvideo*+bestaudio/best';
     if (quality === 'worst') return 'worstvideo*+worstaudio/worst';
+    return 'bestvideo*+bestaudio/best';
+}
+
+function buildVideoSort(quality) {
     const h = VIDEO_QUALITIES[quality];
-    if (!h) return 'bestvideo*+bestaudio/best';
-    return `bestvideo*[height<=${h}]+bestaudio/best[height<=${h}]`;
+    return h ? `res:${h}` : null;
 }
 
 export function supportedAudioFormats() {
@@ -110,8 +117,9 @@ export async function downloadVideo(job) {
         formatId && formatId.trim()
             ? formatId.trim()
             : buildVideoFormat(quality);
+    const qualitySort = formatId && formatId.trim() ? null : buildVideoSort(quality);
 
-    const buildArgs = (sel, { merge = true, noFixup = false } = {}) => {
+    const buildArgs = (sel, { merge = true, noFixup = false, sortByRes = qualitySort } = {}) => {
         const a = [
             '--no-warnings',
             '--no-playlist',
@@ -119,6 +127,7 @@ export async function downloadVideo(job) {
             '--no-mtime',
             '-o', outTpl,
             '-f', sel,
+            ...(sortByRes ? ['-S', sortByRes] : []),
             ...(merge ? ['--merge-output-format', container || 'mp4'] : []),
             // noFixup: yt-dlp still shells to ffmpeg for fragment fixups even
             // on single files — `--fixup never` keeps a segfaulting binary
@@ -152,9 +161,9 @@ export async function downloadVideo(job) {
         // One retry with the broadest selector before failing the job —
         // this same class of failure hits every platform, not just the one
         // the user picked the format from.
-        if (format !== 'bestvideo*+bestaudio/best' && isFormatUnavailableError(err.message)) {
-            logger.warn({ jobId: job.id, format, err: err.message }, 'video format unavailable; retrying with best');
-            return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best'), { type: 'video', timeoutMs });
+        if ((format !== 'bestvideo*+bestaudio/best' || qualitySort) && isFormatUnavailableError(err.message)) {
+            logger.warn({ jobId: job.id, format, sort: qualitySort, err: err.message }, 'video format unavailable; retrying with best');
+            return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best', { sortByRes: null }), { type: 'video', timeoutMs });
         }
         // ffmpeg crashed (seen on Kick: code -11 segfault on merge AND on
         // fragment fixup — i.e. the binary segfaults on any invocation).

@@ -94,8 +94,12 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
     // Always include generic impersonation for better compatibility
     args.push('--extractor-args', 'generic:impersonate');
 
-    // YouTube needs android client for better format availability
-    args.push('--extractor-args', `youtube:player_client=${playerClient}`);
+    // YouTube: only override the player client when a fallback is explicitly
+    // requested. yt-dlp's built-in client selection is currently the most
+    // reliable one; forcing `android,web` triggers the bot check on Shorts.
+    if (platform === 'youtube' && playerClient) {
+        args.push('--extractor-args', `youtube:player_client=${playerClient}`);
+    }
 
     // Optional PO token for tough bot checks (advanced: must match the
     // session it was minted for; unset by default).
@@ -111,8 +115,12 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
     return args;
 }
 
-/** YouTube player clients to try in order when extraction fails. */
-const YT_CLIENT_FALLBACKS = ['android,web', 'android', 'web'];
+/**
+ * YouTube player clients to try in order when extraction fails.
+ * `null` means "let yt-dlp choose" — its default client currently succeeds
+ * where the old forced `android,web` combination hit the bot check.
+ */
+const YT_CLIENT_FALLBACKS = [null, 'web', 'android', 'tv'];
 
 /**
  * True when a failure means "no usable format with this selector" (retryable
@@ -279,11 +287,15 @@ export function parseFilenameLine(line) {
     return m ? m[1].trim() : null;
 }
 
-/** Rewrite the youtube:player_client value inside a built args array. */
-function swapPlayerClient(args, client) {
+/** Set the youtube:player_client value inside a built args array. */
+function setPlayerClient(args, client) {
     const idx = args.findIndex((a, i) => i > 0 && args[i - 1] === '--extractor-args'
         && typeof a === 'string' && a.startsWith('youtube:player_client='));
-    if (idx !== -1) args[idx] = `youtube:player_client=${client}`;
+    if (idx !== -1) {
+        args[idx] = `youtube:player_client=${client}`;
+    } else {
+        args.unshift('--extractor-args', `youtube:player_client=${client}`);
+    }
 }
 
 /**
@@ -295,14 +307,13 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     if (!args.includes('--plugin-dirs')) args.unshift(...pluginArgs());
     const hasExtractorArgs = args.includes('--extractor-args');
     if (!hasExtractorArgs) {
-        args.unshift('--extractor-args', 'youtube:player_client=android,web');
         args.unshift('--extractor-args', 'generic:impersonate');
     }
     if (!args.includes('--proxy')) args.unshift(...proxyArgs());
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
-        if (client && client !== clients[0]) swapPlayerClient(args, client);
+        if (client) setPlayerClient(args, client);
         try {
             return await runDownloadOnce(args, platform, { onProgress, onFilename, timeoutMs });
         } catch (err) {
