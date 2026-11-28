@@ -18,8 +18,8 @@ mkdir -p "$TOR_DATA_DIR"
 
 "$TOR_BIN" \
   --SocksPort 127.0.0.1:9050 \
-  --SocksPolicy accept 127.0.0.1 \
-  --SocksPolicy reject '*' \
+  --SocksPolicy 'accept 127.0.0.1' \
+  --SocksPolicy 'reject *' \
   --DataDirectory "$TOR_DATA_DIR" \
   --Log "notice stdout" &
 
