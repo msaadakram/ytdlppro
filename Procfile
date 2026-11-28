@@ -1,1 +1,1 @@
-web: bash scripts/start-with-tor.sh
+web: node src/server.js
