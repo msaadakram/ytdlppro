@@ -28,7 +28,7 @@ function cachedKickInfo(url) {
     }
     // Info lookups are interactive: never let an abandoned browser request
     // leave a 30-minute yt-dlp process running on the server.
-    const timeoutMs = Math.min(45_000, Math.max(10_000, config.maxDownloadTime * 1000));
+    const timeoutMs = Math.min(20_000, Math.max(8_000, config.maxDownloadTime * 1000));
     const promise = fetchInfo(url, 'kick', { timeoutMs }).catch((err) => {
         if (infoCache.get(url)?.promise === promise) infoCache.delete(url);
         throw err;
