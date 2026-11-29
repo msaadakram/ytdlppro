@@ -64,7 +64,9 @@ export const getKickInfo = wrapAsync(async (req, res) => {
     const { url } = req.validated;
     const info = await cachedKickInfo(url);
 
-    const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
+    // Kick clips expose a single HLS playlist with no vcodec/acodec metadata.
+    // Treat stream-only formats as video so clients get a usable format_id.
+    const isVideo = (f) => (f.vcodec && f.vcodec !== 'none') || (!f.acodec || f.acodec === 'none');
     const isAudio = (f) => f.acodec && f.acodec !== 'none';
     const formats = Array.isArray(info.formats) ? info.formats : [];
 
