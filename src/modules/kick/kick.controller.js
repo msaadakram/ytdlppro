@@ -9,6 +9,34 @@ import { Errors } from '../../utils/HttpError.js';
 
 /* ─── helpers ─── */
 
+// One `fetchInfo` spawns a Python yt-dlp process. The UI calls /info when a
+// link is pasted and again when Customize opens; without dedupe this stacks
+// many concurrent extractor processes and exhausts the dyno memory. Cache the
+// in-flight promise per URL for a short window and bound the cache size.
+const INFO_CACHE_TTL_MS = 60_000;
+const INFO_CACHE_MAX = 64;
+const infoCache = new Map(); // url -> { at, promise }
+
+function cachedKickInfo(url) {
+    const now = Date.now();
+    const hit = infoCache.get(url);
+    if (hit && now - hit.at < INFO_CACHE_TTL_MS) return hit.promise;
+    if (hit) infoCache.delete(url);
+    if (infoCache.size >= INFO_CACHE_MAX) {
+        const oldest = infoCache.keys().next().value;
+        if (oldest !== undefined) infoCache.delete(oldest);
+    }
+    // Info lookups are interactive: never let an abandoned browser request
+    // leave a 30-minute yt-dlp process running on the server.
+    const timeoutMs = Math.min(45_000, Math.max(10_000, config.maxDownloadTime * 1000));
+    const promise = fetchInfo(url, 'kick', { timeoutMs }).catch((err) => {
+        if (infoCache.get(url)?.promise === promise) infoCache.delete(url);
+        throw err;
+    });
+    infoCache.set(url, { at: now, promise });
+    return promise;
+}
+
 function mapFormat(f) {
     return {
         format_id: f.format_id,
@@ -34,7 +62,7 @@ function mapFormat(f) {
 
 export const getKickInfo = wrapAsync(async (req, res) => {
     const { url } = req.validated;
-    const info = await fetchInfo(url, 'kick');
+    const info = await cachedKickInfo(url);
 
     const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
     const isAudio = (f) => f.acodec && f.acodec !== 'none';
@@ -72,7 +100,7 @@ export const downloadKickVideo = wrapAsync(async (req, res) => {
     let info = null;
     let title;
     try {
-        info = await fetchInfo(url, 'kick');
+        info = await cachedKickInfo(url);
         title = info.title || info.description || 'kick-video';
     } catch {
         title = 'kick-video';
@@ -122,7 +150,7 @@ export const downloadKickAudio = wrapAsync(async (req, res) => {
 
     let title;
     try {
-        const info = await fetchInfo(url, 'kick');
+        const info = await cachedKickInfo(url);
         title = info.title || info.description || 'kick-audio';
     } catch {
         title = 'kick-audio';
