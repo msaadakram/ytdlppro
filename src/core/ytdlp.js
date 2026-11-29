@@ -263,8 +263,14 @@ function runYtdlpJson(args, { timeoutMs }) {
 }
 
 /** Match `[download] xx.x% of ~x.xxKiB at x.xxKiB/s ETA xx:xx` lines. */
-const PROGRESS_RE =
-    /\[download\]\s+([\d.]+)%\s+of\s+~?([\d.]+)\s*([KMGTP]?i?B)\s+at\s+([\d.]+)\s*([KMGTP]?i?B)\/s\s+ETA\s+(\d+(?::\d+)*)/i;
+// yt-dlp prints several progress shapes:
+//   [download] 42.0% of ~1.20GiB at 4.50MiB/s ETA 03:20
+//   [download] 100% of  128.28KiB in 00:00:01 at 99.90KiB/s
+// Parse the total and the speed independently so short/long/HLS downloads
+// all report progress and transfer rate.
+const PROGRESS_TOTAL_RE = /\[download\]\s+([\d.]+)%\s+of\s+~?\s*([\d.]+)\s*([KMGTP]?i?B)/i;
+const PROGRESS_SPEED_RE = /at\s+([\d.]+)\s*([KMGTP]?i?B)\/s/i;
+const PROGRESS_ETA_RE = /ETA\s+(\S+)/i;
 
 function parseSize(value, unit) {
     const units = { B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4, P: 1024 ** 5 };
@@ -283,15 +289,18 @@ function etaToSeconds(eta) {
 }
 
 export function parseProgressLine(line) {
-    const m = PROGRESS_RE.exec(line);
+    const m = PROGRESS_TOTAL_RE.exec(line);
     if (!m) return null;
-    const [, percent, total, unit, speed, rateUnit, eta] = m;
+    const [, percent, total, unit] = m;
+    const speedMatch = PROGRESS_SPEED_RE.exec(line);
+    const etaMatch = PROGRESS_ETA_RE.exec(line);
+    const totalBytes = parseSize(total, unit);
     return {
         progress: parseFloat(percent),
-        total: parseSize(total, unit),
-        speed: `${speed}${rateUnit}/s`,
-        eta: etaToSeconds(eta),
-        downloaded: (parseFloat(percent) / 100) * parseSize(total, unit),
+        total: totalBytes,
+        speed: speedMatch ? `${speedMatch[1]}${speedMatch[2]}/s` : null,
+        eta: etaMatch ? etaToSeconds(etaMatch[1]) : null,
+        downloaded: (parseFloat(percent) / 100) * totalBytes,
     };
 }
 
