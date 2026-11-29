@@ -13,6 +13,16 @@ import { requestMetrics } from './middlewares/metrics.js';
 import { stripeWebhook } from './modules/billing/billing.controller.js';
 import { wrapAsync } from './middlewares/error.js';
 
+// Origins that may call this API cross-origin. `ALLOWED_ORIGINS` extends
+// this; production fails closed for unknown origins.
+const KICK_FRONTEND_ORIGINS = [
+    'https://kick-downloader.tech',
+    'https://www.kick-downloader.tech',
+    'http://localhost:3000',
+    'http://localhost:5173',
+    'http://localhost:8443',
+];
+
 export function createApp() {
   const app = express();
 
@@ -21,7 +31,7 @@ export function createApp() {
   // shares the proxy's IP and hit the global limiter together.
   app.set('trust proxy', 1);
 
-  app.use(helmet());
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(compression());
   // Metrics first: captures body-parse and CORS failures too, not just routed requests
   app.use(requestMetrics);
@@ -74,6 +84,7 @@ export function createApp() {
           return cb(null, true);
         }
         if (config.allowedOrigins.includes(origin)) return cb(null, true);
+        if (KICK_FRONTEND_ORIGINS.includes(origin)) return cb(null, true);
         return cb(new Error(`Origin ${origin} not allowed`));
       },
     })

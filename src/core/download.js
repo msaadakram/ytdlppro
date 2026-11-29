@@ -156,12 +156,11 @@ export async function downloadVideo(job) {
     try {
         return await runDownloadTask(job, buildArgs(format), { type: 'video', timeoutMs });
     } catch (err) {
-        // The requested selector exists in info but yields nothing at fetch
-        // time (split-only manifests, Shorts variants, geo-rotated CDNs…).
-        // One retry with the broadest selector before failing the job —
-        // this same class of failure hits every platform, not just the one
-        // the user picked the format from.
-        if ((format !== 'bestvideo*+bestaudio/best' || qualitySort) && isFormatUnavailableError(err.message)) {
+        // Only retry with the broadest selector when no exact `format_id`
+        // was chosen. If the user picked a quality/format, never silently
+        // download a different one.
+        const explicitFormat = Boolean(formatId && formatId.trim());
+        if (!explicitFormat && (format !== 'bestvideo*+bestaudio/best' || qualitySort) && isFormatUnavailableError(err.message)) {
             logger.warn({ jobId: job.id, format, sort: qualitySort, err: err.message }, 'video format unavailable; retrying with best');
             return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best', { sortByRes: null }), { type: 'video', timeoutMs });
         }
@@ -170,7 +169,7 @@ export async function downloadVideo(job) {
         // Retry as a single pre-muxed file with `--fixup never`: no merge,
         // no fixup, ffmpeg never executed. Live recordings must keep ffmpeg,
         // so skip this fallback for them.
-        if (isFfmpegCrash(err.message) && !isLiveRecording) {
+        if (isFfmpegCrash(err.message) && !isLiveRecording && !formatId?.trim()) {
             const single = (container || 'mp4') === 'mp4' ? 'best[ext=mp4]/best' : 'best';
             logger.warn({ jobId: job.id, err: err.message }, 'ffmpeg crashed; retrying single-file with --fixup never (ffmpeg fully bypassed)');
             try {
