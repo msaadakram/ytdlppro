@@ -118,8 +118,13 @@ export async function downloadVideo(job) {
             ? formatId.trim()
             : buildVideoFormat(quality);
     const qualitySort = formatId && formatId.trim() ? null : buildVideoSort(quality);
+    // Kick quality IDs (160p/480p/1080p60) are combined video+audio HLS
+    // renditions. yt-dlp would still run ffmpeg fixup/merge after the last
+    // fragment, which can take minutes on a 10GB VOD and leaves the job at
+    // 100% with no download URL. Skip ffmpeg entirely for these.
+    const singleCombinedFormat = Boolean(formatId && formatId.trim() && !formatId.includes('+'));
 
-    const buildArgs = (sel, { merge = true, noFixup = false, sortByRes = qualitySort } = {}) => {
+    const buildArgs = (sel, { merge = true, noFixup = singleCombinedFormat, sortByRes = qualitySort } = {}) => {
         const a = [
             '--no-warnings',
             '--no-playlist',
@@ -128,7 +133,7 @@ export async function downloadVideo(job) {
             '-o', outTpl,
             '-f', sel,
             ...(sortByRes ? ['-S', sortByRes] : []),
-            ...(merge ? ['--merge-output-format', container || 'mp4'] : []),
+            ...(merge && !singleCombinedFormat ? ['--merge-output-format', container || 'mp4'] : []),
             // noFixup: yt-dlp still shells to ffmpeg for fragment fixups even
             // on single files — `--fixup never` keeps a segfaulting binary
             // fully out of the loop.
@@ -246,7 +251,7 @@ async function runDownloadTask(job, args, { type, timeoutMs }) {
             timeoutMs,
             onProgress: (p) => {
                 jobStore.update(job.id, {
-                    status: JobStatus.DOWNLOADING,
+                    status: p.progress >= 100 ? JobStatus.PROCESSING : JobStatus.DOWNLOADING,
                     progress: p.progress,
                     speed: p.speed,
                     eta: p.eta,
