@@ -5,10 +5,16 @@ export const apiLimiter = rateLimit({
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
-  // Health/status checks must not be rate-limited: monitoring/CI calls them
-  // frequently and the public status page polls them every 30s.
+  // Health/status checks and job-status polling must not be rate-limited:
+  // monitoring/CI calls them frequently, the status page polls them every 30s,
+  // and the frontend polls /api/job/:id every second while a download runs.
+  // Otherwise a healthy server-side job gets reported as RATE_LIMIT failed on
+  // the website while the download continues in the background.
   // Match on originalUrl (router-mounted paths lose the prefix in req.path).
-  skip: (req) => (req.originalUrl || req.path || '').includes('/health') || (req.originalUrl || req.path || '').includes('/status'),
+  skip: (req) => {
+    const url = req.originalUrl || req.path || '';
+    return url.includes('/health') || url.includes('/status') || /\/api\/job\//.test(url);
+  },
   message: {
     success: false,
     error: { code: 'RATE_LIMIT', message: 'Too many requests, please try again later.' },
