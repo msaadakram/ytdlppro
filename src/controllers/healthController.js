@@ -25,6 +25,9 @@ const MONITORED_ENDPOINTS = [
   { key: 'GET /api/health', path: '/api/health', method: 'GET', group: 'core', desc: 'Health check' },
   { key: 'GET /api/capabilities', path: '/api/capabilities', method: 'GET', group: 'core', desc: 'Capabilities & formats' },
   { key: 'POST /api/info', path: '/api/info', method: 'POST', group: 'core', desc: 'Metadata + formats (any platform)' },
+  { key: 'POST /api/niconico/info', path: '/api/niconico/info', method: 'POST', group: 'niconico', desc: 'NicoNico metadata & formats' },
+  { key: 'POST /api/niconico/download', path: '/api/niconico/download', method: 'POST', group: 'niconico', desc: 'NicoNico video download' },
+  { key: 'POST /api/niconico/audio', path: '/api/niconico/audio', method: 'POST', group: 'niconico', desc: 'NicoNico audio extraction' },
   { key: 'POST /api/download', path: '/api/download', method: 'POST', group: 'download', desc: 'Video download' },
   { key: 'POST /api/audio', path: '/api/audio', method: 'POST', group: 'download', desc: 'Audio extraction' },
   { key: 'POST /api/transcribe', path: '/api/transcribe', method: 'POST', group: 'transcription', desc: 'AI transcripts' },
@@ -65,6 +68,7 @@ function countJobs() {
 }
 
 export function getStatus(_req, res) {
+  res.setHeader('Cache-Control', 'no-store');
   const now = Date.now();
   const mem = process.memoryUsage();
 

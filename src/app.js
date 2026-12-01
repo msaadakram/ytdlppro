@@ -12,12 +12,15 @@ import { requestTimeout } from './middlewares/timeout.js';
 import { requestMetrics } from './middlewares/metrics.js';
 import { stripeWebhook } from './modules/billing/billing.controller.js';
 import { wrapAsync } from './middlewares/error.js';
+import { HttpError } from './utils/HttpError.js';
 
 // Origins that may call this API cross-origin. `ALLOWED_ORIGINS` extends
 // this; production fails closed for unknown origins.
-const KICK_FRONTEND_ORIGINS = [
+const BUILTIN_FRONTEND_ORIGINS = [
     'https://kick-downloader.tech',
     'https://www.kick-downloader.tech',
+    'https://nico-downloader.tech',
+    'https://www.nico-downloader.tech',
     'http://localhost:3000',
     'http://localhost:5173',
     'http://localhost:8443',
@@ -79,14 +82,15 @@ export function createApp() {
         // Fail closed in production: an empty allowlist must deny
         // cross-origin requests (fail-open here = any site can call the API).
         if (!origin) return cb(null, true); // same-origin / non-browser
-        if (config.allowedOrigins.length === 0) {
-          if (config.isProd) return cb(new Error('CORS blocked: no allowed origins configured'));
-          return cb(null, true);
-        }
         if (config.allowedOrigins.includes(origin)) return cb(null, true);
-        if (KICK_FRONTEND_ORIGINS.includes(origin)) return cb(null, true);
-        return cb(new Error(`Origin ${origin} not allowed`));
+        if (BUILTIN_FRONTEND_ORIGINS.includes(origin)) return cb(null, true);
+        if (config.allowedOrigins.length === 0 && !config.isProd) return cb(null, true);
+        return cb(new HttpError(403, 'CORS_FORBIDDEN', `Origin ${origin} not allowed`));
       },
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
+      exposedHeaders: ['Content-Disposition', 'Content-Length', 'X-RateLimit-Remaining', 'X-RateLimit-Limit'],
     })
   );
 
