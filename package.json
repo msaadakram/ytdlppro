@@ -13,7 +13,10 @@
     "postinstall": "bash scripts/download-binaries.sh",
     "lint": "eslint .",
     "check": "node --check src/server.js",
-    "test:prod": "node scripts/verify-production.mjs"
+    "test:prod": "node scripts/verify-production.mjs",
+    "admin-ui:install": "npm --prefix admin-ui install",
+    "admin-ui:build": "npm --prefix admin-ui run build",
+    "build:admin": "npm run admin-ui:install && npm run admin-ui:build"
   },
   "dependencies": {
     "compression": "^1.7.4",

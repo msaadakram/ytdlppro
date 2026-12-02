@@ -1,4 +1,7 @@
 import express from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import helmet from 'helmet';
 import cors from 'cors';
 import compression from 'compression';
@@ -120,6 +123,22 @@ export function createApp() {
       }
     });
   });
+
+  // ─── ytdlppro Admin Console (proper UI, served by this backend) ───
+  // Built from ./admin-ui (Vite/React) into ./admin-ui/dist and served at /admin.
+  // The admin API lives under /api/admin; this only serves the static UI + SPA fallback.
+  const __appDir = path.dirname(fileURLToPath(import.meta.url));
+  const adminUiDist = path.resolve(__appDir, '../admin-ui/dist');
+  if (fs.existsSync(adminUiDist)) {
+    app.use('/admin', express.static(adminUiDist));
+    // SPA history fallback for client-side routes under /admin/*
+    app.get('/admin/*', (_req, res) => {
+      res.sendFile(path.join(adminUiDist, 'index.html'));
+    });
+    app.get('/admin', (_req, res) => {
+      res.sendFile(path.join(adminUiDist, 'index.html'));
+    });
+  }
 
   app.use(notFound);
   app.use(errorHandler);
