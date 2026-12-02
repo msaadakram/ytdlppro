@@ -54,6 +54,9 @@ export async function runCleanup() {
   const expired = jobStore.collectExpired();
   for (const job of expired) {
     if (job.filepath) await safeUnlink(job.filepath);
+    if (job.jsonFilename) {
+      await safeUnlink(path.join(config.downloadDir, path.basename(job.jsonFilename)));
+    }
     logger.info({ jobId: job.id }, 'job expired, file removed');
   }
   // Remove expired jobs from memory after their files are deleted

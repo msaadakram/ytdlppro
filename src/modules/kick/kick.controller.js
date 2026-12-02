@@ -2,10 +2,19 @@ import { fetchInfo } from '../../core/ytdlp.js';
 import { downloadVideo, downloadAudio } from '../../core/download.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
-import { formatBytes, formatDuration } from '../../utils/format.js';
+import { formatDuration } from '../../utils/format.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { config } from '../../config/index.js';
 import { Errors } from '../../utils/HttpError.js';
+import {
+    INFO_FETCH_TIMEOUT_MS,
+    TITLE_FETCH_TIMEOUT_MS,
+    classifyMediaFetchError,
+    formatSizeOrNull,
+    mapStandardFormat,
+    mapThumbnails,
+    safeUploadDate,
+} from '../../utils/platformHelpers.js';
 
 /* ─── helpers ─── */
 
@@ -28,7 +37,7 @@ function cachedKickInfo(url) {
     }
     // Info lookups are interactive: never let an abandoned browser request
     // leave a 30-minute yt-dlp process running on the server.
-    const timeoutMs = Math.min(20_000, Math.max(8_000, config.maxDownloadTime * 1000));
+    const timeoutMs = Math.min(INFO_FETCH_TIMEOUT_MS, Math.max(8_000, config.maxDownloadTime * 1000));
     const promise = fetchInfo(url, 'kick', { timeoutMs }).catch((err) => {
         if (infoCache.get(url)?.promise === promise) infoCache.delete(url);
         throw err;
@@ -37,38 +46,32 @@ function cachedKickInfo(url) {
     return promise;
 }
 
-function mapFormat(f) {
-    return {
-        format_id: f.format_id,
-        ext: f.ext,
-        resolution: f.resolution,
-        width: f.width,
-        height: f.height,
-        fps: f.fps,
-        vcodec: f.vcodec,
-        acodec: f.acodec,
-        tbr: f.tbr,
-        abr: f.abr,
-        vbr: f.vbr,
-        filesize: f.filesize ?? f.filesize_approx ?? null,
-        filesizeStr: formatBytes(f.filesize ?? f.filesize_approx ?? 0),
-        qualityLabel: f.format_note || null,
-        protocol: f.protocol,
-        url: undefined,
-    };
+async function quickCachedKickInfo(url) {
+    const hit = infoCache.get(url);
+    if (hit && Date.now() - hit.at < INFO_CACHE_TTL_MS) {
+        return hit.promise;
+    }
+    return fetchInfo(url, 'kick', { timeoutMs: TITLE_FETCH_TIMEOUT_MS });
 }
 
 /* ─── handlers ─── */
 
 export const getKickInfo = wrapAsync(async (req, res) => {
     const { url } = req.validated;
-    const info = await cachedKickInfo(url);
+    let info;
+    try {
+        info = await cachedKickInfo(url);
+    } catch (err) {
+        throw classifyMediaFetchError(err, 'kick');
+    }
 
     // Kick clips expose a single HLS playlist with no vcodec/acodec metadata.
     // Treat stream-only formats as video so clients get a usable format_id.
     const isVideo = (f) => (f.vcodec && f.vcodec !== 'none') || (!f.acodec || f.acodec === 'none');
     const isAudio = (f) => f.acodec && f.acodec !== 'none';
+    const isAudioOnly = (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
     const formats = Array.isArray(info.formats) ? info.formats : [];
+    const size = info.filesize ?? info.filesize_approx ?? null;
 
     const data = {
         id: info.id,
@@ -78,19 +81,22 @@ export const getKickInfo = wrapAsync(async (req, res) => {
         duration: info.duration,
         durationStr: formatDuration(info.duration),
         thumbnail: info.thumbnail,
+        thumbnails: mapThumbnails(info),
         uploader: info.uploader || info.creator,
         channel: info.channel || info.uploader,
-        uploadDate: info.upload_date || info.timestamp ? new Date(info.timestamp * 1000).toISOString() : null,
+        uploadDate: safeUploadDate(info),
         description: info.description,
         viewCount: info.view_count,
         isLive: Boolean(info.is_live || info.live_status === 'is_live'),
         liveStatus: info.live_status || null,
         concurrentViewCount: info.concurrent_view_count ?? null,
         extractor: info.extractor_key,
-        videoFormats: formats.filter(isVideo).map(mapFormat),
-        audioFormats: formats.filter(isAudio).map(mapFormat),
-        bestFormat: info.format_id ? mapFormat(info) : null,
-        filesize: info.filesize ?? info.filesize_approx ?? null,
+        videoFormats: formats.filter(isVideo).map(mapStandardFormat),
+        audioFormats: formats.filter(isAudio).map(mapStandardFormat),
+        audioOnlyFormats: formats.filter(isAudioOnly).map(mapStandardFormat),
+        bestFormat: info.format_id ? mapStandardFormat(info) : null,
+        filesize: size,
+        filesizeStr: formatSizeOrNull(size),
     };
 
     res.json({ success: true, data });
@@ -102,7 +108,7 @@ export const downloadKickVideo = wrapAsync(async (req, res) => {
     let info = null;
     let title;
     try {
-        info = await cachedKickInfo(url);
+        info = await quickCachedKickInfo(url);
         title = info.title || info.description || 'kick-video';
     } catch {
         title = 'kick-video';
@@ -115,7 +121,7 @@ export const downloadKickVideo = wrapAsync(async (req, res) => {
         );
     }
     const maxLiveDuration = Math.max(5, config.maxDownloadTime - 120);
-    if (isLive && liveDuration > maxLiveDuration) {
+    if (liveDuration && liveDuration > maxLiveDuration) {
         throw Errors.ValidationError(
             `live_duration is too long for this server (max ${maxLiveDuration}s; raise MAX_DOWNLOAD_TIME to record longer).`,
         );
@@ -128,7 +134,7 @@ export const downloadKickVideo = wrapAsync(async (req, res) => {
         formatId,
         quality,
         container,
-        liveDuration: isLive ? liveDuration : undefined,
+        liveDuration: isLive || liveDuration ? liveDuration : undefined,
         isLive,
         title,
         userId: req.user?.id || null,
@@ -144,7 +150,7 @@ export const downloadKickVideo = wrapAsync(async (req, res) => {
             });
         });
 
-    res.status(202).json({ success: true, data: { jobId: job.id, platform: 'kick', status: 'started' } });
+    res.status(202).json({ success: true, data: { jobId: job.id, job_id: job.id, platform: 'kick', status: 'started' } });
 });
 
 export const downloadKickAudio = wrapAsync(async (req, res) => {
@@ -152,7 +158,7 @@ export const downloadKickAudio = wrapAsync(async (req, res) => {
 
     let title;
     try {
-        const info = await cachedKickInfo(url);
+        const info = await quickCachedKickInfo(url);
         title = info.title || info.description || 'kick-audio';
     } catch {
         title = 'kick-audio';
@@ -170,5 +176,5 @@ export const downloadKickAudio = wrapAsync(async (req, res) => {
             });
         });
 
-    res.status(202).json({ success: true, data: { jobId: job.id, platform: 'kick', status: 'started' } });
+    res.status(202).json({ success: true, data: { jobId: job.id, job_id: job.id, platform: 'kick', status: 'started' } });
 });

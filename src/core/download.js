@@ -10,6 +10,7 @@ import { runDownload, isFormatUnavailableError } from './ytdlp.js';
 import { downloadDirectToFile } from './ytultra.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
+import { moveFileSafe } from '../utils/platformHelpers.js';
 
 const AUDIO_EXTS = ['mp3', 'm4a', 'wav', 'aac', 'opus', 'flac'];
 const AUDIO_BITRATES = {
@@ -123,8 +124,15 @@ export async function downloadVideo(job) {
     // fragment, which can take minutes on a 10GB VOD and leaves the job at
     // 100% with no download URL. Skip ffmpeg entirely for these.
     const singleCombinedFormat = Boolean(formatId && formatId.trim() && !formatId.includes('+'));
+    const requestedContainer = container || 'mp4';
+    const wantRemuxSingle =
+        singleCombinedFormat &&
+        !isLiveRecording &&
+        job.platform !== 'kick' &&
+        Boolean(container && container !== 'mp4');
+    const defaultNoFixup = singleCombinedFormat && !wantRemuxSingle;
 
-    const buildArgs = (sel, { merge = true, noFixup = singleCombinedFormat, sortByRes = qualitySort } = {}) => {
+    const buildArgs = (sel, { merge = true, noFixup = defaultNoFixup, remux = wantRemuxSingle, sortByRes = qualitySort } = {}) => {
         const a = [
             '--no-warnings',
             '--no-playlist',
@@ -133,7 +141,8 @@ export async function downloadVideo(job) {
             '-o', outTpl,
             '-f', sel,
             ...(sortByRes ? ['-S', sortByRes] : []),
-            ...(merge && !singleCombinedFormat ? ['--merge-output-format', container || 'mp4'] : []),
+            ...(merge && !singleCombinedFormat ? ['--merge-output-format', requestedContainer] : []),
+            ...(remux ? ['--remux-video', requestedContainer] : []),
             // noFixup: yt-dlp still shells to ffmpeg for fragment fixups even
             // on single files — `--fixup never` keeps a segfaulting binary
             // fully out of the loop.
@@ -165,6 +174,19 @@ export async function downloadVideo(job) {
         // was chosen. If the user picked a quality/format, never silently
         // download a different one.
         const explicitFormat = Boolean(formatId && formatId.trim());
+        // If a composite `video+audio` selector failed because the clip has NO audio track
+        // (e.g. muted Reddit/Imgur/Pinterest/9GAG/Twitter clips), retry with the exact video ID alone.
+        if (explicitFormat && formatId.includes('+') && isFormatUnavailableError(err.message)) {
+            const videoOnlySelector = formatId.trim().split('+')[0];
+            if (videoOnlySelector) {
+                logger.warn({ jobId: job.id, formatId, retrySelector: videoOnlySelector }, 'composite format unavailable; retrying video-only selector');
+                return runDownloadTask(
+                    job,
+                    buildArgs(videoOnlySelector, { merge: false, noFixup: !wantRemuxSingle, remux: wantRemuxSingle, sortByRes: null }),
+                    { type: 'video', timeoutMs },
+                );
+            }
+        }
         if (!explicitFormat && (format !== 'bestvideo*+bestaudio/best' || qualitySort) && isFormatUnavailableError(err.message)) {
             logger.warn({ jobId: job.id, format, sort: qualitySort, err: err.message }, 'video format unavailable; retrying with best');
             return runDownloadTask(job, buildArgs('bestvideo*+bestaudio/best', { sortByRes: null }), { type: 'video', timeoutMs });
@@ -178,7 +200,7 @@ export async function downloadVideo(job) {
             const single = (container || 'mp4') === 'mp4' ? 'best[ext=mp4]/best' : 'best';
             logger.warn({ jobId: job.id, err: err.message }, 'ffmpeg crashed; retrying single-file with --fixup never (ffmpeg fully bypassed)');
             try {
-                return await runDownloadTask(job, buildArgs(single, { merge: false, noFixup: true }), { type: 'video', timeoutMs });
+                return await runDownloadTask(job, buildArgs(single, { merge: false, noFixup: true, remux: false }), { type: 'video', timeoutMs });
             } catch (retryErr) {
                 throw Errors.DownloadFailed(
                     `Video merge crashed on the server (ffmpeg ${/code (-?\d+)/.exec(err.message)?.[1] || 'error'}) and the single-file fallback also failed (${retryErr.message}). ` +
@@ -242,6 +264,7 @@ export async function downloadAudio(job) {
 
 async function runDownloadTask(job, args, { type, timeoutMs }) {
     jobStore.update(job.id, { status: JobStatus.DOWNLOADING, startedAt: Date.now() });
+    recordDownload(jobStore.get(job.id) || job, 'started').catch(() => {});
     logger.info({ jobId: job.id, type }, 'download started');
 
     let lastFilename = null;
@@ -280,7 +303,7 @@ async function runDownloadTask(job, args, { type, timeoutMs }) {
         const ext = path.extname(target).slice(1) || (type === 'audio' ? 'mp3' : (job.container || 'mp4'));
         const finalName = `${sanitizeFilename(job.title || 'media').slice(0, 80) || 'media'}_${job.id.slice(0, 8)}.${ext}`;
         const finalPath = path.join(config.downloadDir, finalName);
-        await fsp.rename(target, finalPath);
+        await moveFileSafe(target, finalPath);
 
         const finalStat = await fsp.stat(finalPath);
         const downloadUrl = `/download/${finalName}`;
@@ -359,6 +382,7 @@ async function safeUnlink(p) {
  */
 export async function downloadViaDirectUrl(job, directUrl, { ext: forcedExt } = {}) {
     jobStore.update(job.id, { status: JobStatus.DOWNLOADING, startedAt: Date.now(), progress: 5 });
+    recordDownload(jobStore.get(job.id) || job, 'started').catch(() => {});
     logger.info({ jobId: job.id, source: 'ytultra-direct' }, 'direct download started');
     const safeId = sanitizeFilename(job.id).slice(0, 40);
     const tmpExt = forcedExt || (job.type === 'audio' ? 'm4a' : (job.container || 'mp4'));
@@ -400,7 +424,7 @@ export async function downloadViaDirectUrl(job, directUrl, { ext: forcedExt } = 
         const kind = job.type === 'audio' ? (job.format || outExt) : (job.container || outExt);
         const finalName = `${sanitizeFilename(job.title || 'media').slice(0, 80) || 'media'}_${job.id.slice(0, 8)}.${kind === 'm4a' && job.type === 'audio' && (job.format || '').toLowerCase() === 'm4a' ? 'm4a' : (job.type === 'audio' ? (job.format || outExt) : outExt)}`;
         const finalPath = path.join(config.downloadDir, finalName);
-        await fsp.rename(finalTmp, finalPath);
+        await moveFileSafe(finalTmp, finalPath);
         const finalStat = await fsp.stat(finalPath);
         jobStore.update(job.id, {
             status: JobStatus.COMPLETED,

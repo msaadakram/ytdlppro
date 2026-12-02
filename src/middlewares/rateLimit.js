@@ -13,7 +13,12 @@ export const apiLimiter = rateLimit({
   // Match on originalUrl (router-mounted paths lose the prefix in req.path).
   skip: (req) => {
     const url = req.originalUrl || req.path || '';
-    return url.includes('/health') || url.includes('/status') || /\/api\/job\//.test(url);
+    return (
+      url.includes('/health') ||
+      url.includes('/status') ||
+      url.includes('/capabilities') ||
+      /\/api\/job\//.test(url)
+    );
   },
   message: {
     success: false,

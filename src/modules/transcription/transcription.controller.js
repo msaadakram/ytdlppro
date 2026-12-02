@@ -4,10 +4,13 @@ import { transcribeAudio } from '../../core/transcription.js';
 import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
 import { detectPlatform } from '../../utils/platformDetector.js';
+import { toEmbedUrl } from '../vimeo/vimeo.utils.js';
+import { normalizeNiconicoUrl } from '../niconico/niconico.utils.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { logUsage } from '../../core/usage.js';
 import logger from '../../utils/logger.js';
+import { TITLE_FETCH_TIMEOUT_MS } from '../../utils/platformHelpers.js';
 
 /**
  * POST /api/transcribe
@@ -16,10 +19,16 @@ import logger from '../../utils/logger.js';
  * and returns the transcript text in the job result.
  */
 export const transcribeMedia = wrapAsync(async (req, res) => {
-    const { url, format, language } = req.validated;
+    const { format, language } = req.validated;
 
-    const detected = detectPlatform(url);
+    const detected = detectPlatform(req.validated.url);
     const platform = detected ? detected.platform : 'generic';
+    const url =
+        platform === 'vimeo'
+            ? toEmbedUrl(req.validated.url)
+            : platform === 'niconico'
+                ? normalizeNiconicoUrl(req.validated.url)
+                : req.validated.url;
 
     let title;
     let duration = null;
@@ -34,7 +43,7 @@ export const transcribeMedia = wrapAsync(async (req, res) => {
     }
     if (title === undefined) {
         try {
-            const info = await fetchInfo(url, platform);
+            const info = await fetchInfo(url, platform, { timeoutMs: TITLE_FETCH_TIMEOUT_MS });
             title = info.title;
             if (Number.isFinite(info.duration)) duration = info.duration;
         } catch {
@@ -76,6 +85,7 @@ export const transcribeMedia = wrapAsync(async (req, res) => {
         success: true,
         data: {
             job_id: job.id,
+            jobId: job.id,
             platform,
             type: 'transcript',
             status: 'started',

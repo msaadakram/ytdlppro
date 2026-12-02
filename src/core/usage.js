@@ -27,22 +27,38 @@ export async function logUsage(user, kind, { platform = null, status = 'success'
 }
 
 /**
- * Record a completed/failed download to the user's history.
- * Only when a user is present (anonymous downloads are not recorded).
+ * Record download lifecycle events ('started' | 'completed' | 'failed') to
+ * MongoDB `downloads` collection via upsert on `job_id`.
+ * - Registered users get `user_id: ObjectId(job.userId)` (visible in both user
+ *   dashboard and admin history).
+ * - Anonymous/guest downloads get `user_id: null` and `is_anonymous: true`
+ *   (visible in admin history only; never leaks into user dashboard queries).
  * Never throws — wraps in try/catch; history must not break a download.
  *
  * @param {object} job - the job object (has userId, platform, type, title, filename, etc.)
- * @param {string} status - 'completed' | 'failed'
+ * @param {string} status - 'started' | 'completed' | 'failed'
  */
 export async function recordDownload(job, status) {
-  if (!job.userId) return;
+  if (!job || !job.id) return;
   try {
     const db = getDb();
+    const userId = job.userId ? new ObjectId(job.userId) : null;
     const formatLabel = job.formatId
       ? `ID ${job.formatId}`
-      : (job.quality ? `${job.quality.toUpperCase()}${job.container ? ` • ${job.container}` : ''}` : (job.format ? job.format.toUpperCase() : null));
-    await db.collection('downloads').insertOne({
-      user_id: new ObjectId(job.userId),
+      : (job.quality
+          ? `${String(job.quality).toUpperCase()}${job.container ? ` • ${job.container}` : ''}`
+          : (job.format ? String(job.format).toUpperCase() : null));
+    const now = new Date();
+    const startedAt = job.startedAt ? new Date(job.startedAt) : now;
+    const completedAt = status === 'started' ? null : new Date(job.completedAt || Date.now());
+    const durationMs =
+      status !== 'started' && job.startedAt
+        ? Math.max(0, (job.completedAt || Date.now()) - job.startedAt)
+        : null;
+
+    const setFields = {
+      user_id: userId,
+      is_anonymous: !userId,
       job_id: job.id,
       platform: job.platform || 'generic',
       type: job.type || 'video',
@@ -51,15 +67,33 @@ export async function recordDownload(job, status) {
       source_url: job.url || null,
       size: job.size || 0,
       format_label: formatLabel,
+      quality: job.quality || null,
+      container: job.container || null,
+      format: job.format || null,
       status,
       error: status === 'failed' ? (job.error || null) : null,
-      created_at: new Date(job.createdAt || Date.now()),
-      completed_at: new Date(job.completedAt || Date.now()),
-    });
+      started_at: startedAt,
+      completed_at: completedAt,
+      duration_ms: durationMs,
+      updated_at: now,
+    };
 
-    // In-app notification for the user's dashboard bell (best-effort, never throws).
-    notifyDownload(job, status).catch(() => {});
+    await db.collection('downloads').updateOne(
+      { job_id: job.id },
+      {
+        $set: setFields,
+        $setOnInsert: {
+          created_at: new Date(job.createdAt || Date.now()),
+        },
+      },
+      { upsert: true },
+    );
+
+    // In-app notification for registered users on final status only.
+    if (userId && (status === 'completed' || status === 'failed')) {
+      notifyDownload(job, status).catch(() => {});
+    }
   } catch (err) {
-    logger.debug({ err: err.message, jobId: job.id }, 'download history write failed (ignored)');
+    logger.debug({ err: err.message, jobId: job.id, status }, 'download history write failed (ignored)');
   }
 }

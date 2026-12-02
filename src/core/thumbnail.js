@@ -8,7 +8,9 @@ import { sanitizeFilename } from '../utils/format.js';
 import { JobStatus, jobStore } from './jobStore.js';
 import { recordDownload } from './usage.js';
 import { fetchYtultraInfo, resolveYtultraDirectUrl, downloadDirectToFile, ytultraEnabled, ytultraDirectEnabled } from './ytultra.js';
-import { detectPlatform } from '../utils/platformDetector.js';
+import { fetchInfo } from './ytdlp.js';
+import { detectPlatform, isPublicHttpUrl } from '../utils/platformDetector.js';
+import { moveFileSafe } from '../utils/platformHelpers.js';
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
@@ -40,12 +42,25 @@ function extractFrame(input, output, ss = '1') {
   });
 }
 
+function imageExtFromContentType(ctype = '') {
+  const low = String(ctype).toLowerCase();
+  if (low.includes('png')) return 'png';
+  if (low.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
 async function downloadImageToFile(imageUrl, destPath) {
+  if (!isPublicHttpUrl(imageUrl)) {
+    throw new Error('Invalid or private thumbnail image URL');
+  }
   const res = await fetch(imageUrl, {
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
     signal: AbortSignal.timeout(30000),
   });
   if (!res.ok || !res.body) throw new Error(`thumbnail image HTTP ${res.status}`);
+  if (res.url && !isPublicHttpUrl(res.url)) {
+    throw new Error('Redirected thumbnail URL is not a public http(s) URL');
+  }
   const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (ctype && !ctype.startsWith('image/')) throw new Error(`unexpected content-type ${ctype}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -68,6 +83,7 @@ async function safeUnlink(p) {
  */
 export async function downloadThumbnail(job) {
   jobStore.update(job.id, { status: JobStatus.DOWNLOADING, startedAt: Date.now(), progress: 5 });
+  recordDownload(jobStore.get(job.id) || job, 'started').catch(() => {});
   logger.info({ jobId: job.id, platform: job.platform }, 'thumbnail job started');
 
   const safeId = sanitizeFilename(job.id).slice(0, 40);
@@ -125,7 +141,7 @@ export async function downloadThumbnail(job) {
           if (st.size < 1024) throw new Error('extracted frame too small');
           const outName = `${sanitizeFilename(title || base).slice(0, 80) || base}_${job.id.slice(0, 8)}.jpg`;
           const outPath = path.join(config.downloadDir, outName);
-          await fsp.rename(tmpFrame, outPath);
+          await moveFileSafe(tmpFrame, outPath);
           const finalStat = await fsp.stat(outPath);
           await safeUnlink(tmpVideo);
           jobStore.update(job.id, {
@@ -154,7 +170,7 @@ export async function downloadThumbnail(job) {
           await downloadImageToFile(imageUrl, tmpImg);
           const outName = `${sanitizeFilename(title || base).slice(0, 80) || base}_${job.id.slice(0, 8)}.jpg`;
           const outPath = path.join(config.downloadDir, outName);
-          await fsp.rename(tmpImg, outPath);
+          await moveFileSafe(tmpImg, outPath);
           const finalStat = await fsp.stat(outPath);
           await safeUnlink(tmpVideo);
           await safeUnlink(tmpFrame);
@@ -181,7 +197,53 @@ export async function downloadThumbnail(job) {
       }
       throw new Error('ytultra thumbnail failed (no video frame, no cover image)');
     }
-    throw new Error('thumbnail via ytultra supports YouTube URLs only');
+
+    // Universal / non-YouTube cover thumbnail extraction via yt-dlp info
+    let title = job.title;
+    let imageUrl = job.thumbnailUrl || null;
+    if (!imageUrl) {
+      jobStore.update(job.id, { progress: 25 });
+      const info = await fetchInfo(job.url, job.platform || 'generic', { timeoutMs: 20_000 });
+      if (!title || title === 'thumbnail') title = info.title || title;
+      if (title && title !== job.title) jobStore.update(job.id, { title });
+      const sortedThumbs = Array.isArray(info.thumbnails)
+        ? info.thumbnails
+            .filter((t) => t && t.url && isPublicHttpUrl(t.url))
+            .sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)))
+        : [];
+      imageUrl = sortedThumbs[0]?.url || (isPublicHttpUrl(info.thumbnail) ? info.thumbnail : null);
+    }
+
+    if (!imageUrl) {
+      throw new Error('No downloadable thumbnail image was found for this URL');
+    }
+
+    jobStore.update(job.id, { progress: 70 });
+    const tmpImg = path.join(config.tempDir, `${safeId}_${Date.now()}.cover`);
+    try {
+      const { contentType } = await downloadImageToFile(imageUrl, tmpImg);
+      const ext = imageExtFromContentType(contentType);
+      const outName = `${sanitizeFilename(title || base).slice(0, 80) || base}_${job.id.slice(0, 8)}.${ext}`;
+      const outPath = path.join(config.downloadDir, outName);
+      await moveFileSafe(tmpImg, outPath);
+      const finalStat = await fsp.stat(outPath);
+      jobStore.update(job.id, {
+        status: JobStatus.COMPLETED,
+        progress: 100,
+        filename: outName,
+        filepath: outPath,
+        size: finalStat.size,
+        downloadUrl: `/download/${outName}`,
+        completedAt: Date.now(),
+      });
+      try { jobStore.persist(); } catch { /* best-effort */ }
+      recordDownload(jobStore.get(job.id), 'completed').catch(() => {});
+      logger.info({ jobId: job.id, file: outName, platform: job.platform }, 'universal thumbnail saved');
+      return jobStore.get(job.id);
+    } catch (err) {
+      await safeUnlink(tmpImg);
+      throw err;
+    }
   } catch (err) {
     await safeUnlink(tmpVideo);
     await safeUnlink(tmpFrame);

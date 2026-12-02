@@ -7,32 +7,28 @@ import { jobStore, JobStatus } from '../../core/jobStore.js';
 import { downloadQueue } from '../../queue/index.js';
 import { detectPlatform } from '../../utils/platformDetector.js';
 import { toEmbedUrl } from '../vimeo/vimeo.utils.js';
+import { normalizeNiconicoUrl } from '../niconico/niconico.utils.js';
 import { formatBytes, formatDuration } from '../../utils/format.js';
+import { config } from '../../config/index.js';
 import { Errors } from '../../utils/HttpError.js';
 import { wrapAsync } from '../../middlewares/error.js';
 import { logUsage } from '../../core/usage.js';
 import logger from '../../utils/logger.js';
+import {
+  INFO_FETCH_TIMEOUT_MS,
+  classifyMediaFetchError,
+  formatSizeOrNull,
+  mapStandardFormat,
+  safeFetchTitle,
+  safeUploadDate,
+} from '../../utils/platformHelpers.js';
 
 const AUDIO_EXTS = ['mp3', 'm4a', 'wav', 'aac', 'opus', 'flac'];
 
-function mapFormat(f) {
-  return {
-    format_id: f.format_id,
-    ext: f.ext,
-    resolution: f.resolution,
-    width: f.width,
-    height: f.height,
-    fps: f.fps,
-    vcodec: f.vcodec,
-    acodec: f.acodec,
-    tbr: f.tbr,
-    abr: f.abr,
-    vbr: f.vbr,
-    filesize: f.filesize ?? f.filesize_approx ?? null,
-    filesize_str: formatBytes(f.filesize ?? f.filesize_approx ?? 0),
-    quality_label: f.format_note || null,
-    protocol: f.protocol,
-  };
+function normalizePlatformUrl(rawUrl, platform) {
+  if (platform === 'vimeo') return toEmbedUrl(rawUrl);
+  if (platform === 'niconico') return normalizeNiconicoUrl(rawUrl);
+  return rawUrl;
 }
 
 /**
@@ -42,8 +38,7 @@ function mapFormat(f) {
 export const getUniversalInfo = wrapAsync(async (req, res) => {
   const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
-  // Vimeo watch URLs 401 anonymously; the embed form still extracts.
-  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
+  const url = normalizePlatformUrl(req.validated.url, platform);
 
   // YouTube fast path: ytultra direct API (music + video), fallback to yt-dlp.
   if (platform === 'youtube' && ytultraEnabled()) {
@@ -55,7 +50,8 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
         resolution: f.resolution,
         height: f.height ?? null,
         filesize: f.filesize,
-        filesize_str: formatBytes(f.filesize || 0),
+        filesizeStr: formatSizeOrNull(f.filesize),
+        filesize_str: formatSizeOrNull(f.filesize),
         quality_label: f.format_note,
         protocol: f.protocol,
       });
@@ -89,7 +85,8 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
         video_with_audio_formats: yt.videoFormats.map((f) => toFmt(f)),
         best_format: yt.videoFormats[yt.videoFormats.length - 1] ? toFmt(yt.videoFormats[yt.videoFormats.length - 1]) : null,
         filesize: null,
-        filesize_str: formatBytes(0),
+        filesizeStr: null,
+        filesize_str: null,
         audio_ext: AUDIO_EXTS,
         source: 'ytultra',
       };
@@ -101,13 +98,30 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
     }
   }
 
-  const info = await fetchInfo(url, platform);
+  let info;
+  try {
+    info = await fetchInfo(url, platform, { timeoutMs: INFO_FETCH_TIMEOUT_MS });
+  } catch (err) {
+    throw classifyMediaFetchError(err, platform);
+  }
   const formats = Array.isArray(info.formats) ? info.formats : [];
 
-  const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
+  const isVideo = (f) =>
+    platform === 'kick'
+      ? (f.vcodec && f.vcodec !== 'none') || (!f.acodec || f.acodec === 'none')
+      : Boolean(f.vcodec && f.vcodec !== 'none');
   const isAudio = (f) => f.acodec && f.acodec !== 'none';
   const isAudioOnly = (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
   const isVideoWithAudio = (f) => f.vcodec && f.vcodec !== 'none' && f.acodec && f.acodec !== 'none';
+
+  const videoFormats = formats.filter(isVideo).map(mapStandardFormat);
+  const audioFormats = formats.filter(isAudio).map(mapStandardFormat);
+  const audioOnlyFormats = formats.filter(isAudioOnly).map(mapStandardFormat);
+  const videoWithAudioFormats = formats.filter(isVideoWithAudio).map(mapStandardFormat);
+  const uploadDate = safeUploadDate(info);
+  const durationStr = formatDuration(info.duration);
+  const sizeNum = info.filesize ?? info.filesize_approx ?? null;
+  const sizeStr = formatSizeOrNull(sizeNum);
 
   const data = {
     id: info.id,
@@ -116,14 +130,21 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
     title: info.title || 'Untitled',
     url: info.original_url || info.webpage_url || url,
     duration: info.duration || 0,
-    duration_str: formatDuration(info.duration),
+    durationStr,
+    duration_str: durationStr,
     thumbnail: info.thumbnail || null,
     uploader: info.uploader || info.channel || null,
     channel: info.channel || null,
-    upload_date: info.upload_date || null,
+    uploadDate,
+    upload_date: uploadDate,
     description: info.description || null,
+    viewCount: info.view_count ?? null,
     view_count: info.view_count || 0,
+    likeCount: info.like_count ?? null,
     like_count: info.like_count || 0,
+    commentCount: info.comment_count ?? null,
+    isLive: Boolean(info.is_live || info.live_status === 'is_live'),
+    concurrentViewCount: info.concurrent_view_count ?? null,
     extractor: info.extractor_key || null,
     webpage_url: info.webpage_url || null,
     extractor_key: info.extractor_key || null,
@@ -134,16 +155,20 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
     subtitles: Object.keys(info.subtitles || {}),
     automatic_captions: Object.keys(info.automatic_captions || {}),
 
-    /* Organised format lists for the frontend */
-    video_formats: formats.filter(isVideo).map(mapFormat),
-    audio_formats: formats.filter(isAudio).map(mapFormat),
-    audio_only_formats: formats.filter(isAudioOnly).map(mapFormat),
-    video_with_audio_formats: formats.filter(isVideoWithAudio).map(mapFormat),
+    /* Organised format lists (both camelCase & snake_case for full client compatibility) */
+    videoFormats,
+    audioFormats,
+    audioOnlyFormats,
+    video_formats: videoFormats,
+    audio_formats: audioFormats,
+    audio_only_formats: audioOnlyFormats,
+    video_with_audio_formats: videoWithAudioFormats,
 
     /* Summary / best guess */
-    best_format: info.format_id ? mapFormat(info) : null,
-    filesize: info.filesize ?? info.filesize_approx ?? null,
-    filesize_str: formatBytes(info.filesize ?? info.filesize_approx ?? 0),
+    best_format: info.format_id ? mapStandardFormat(info) : null,
+    filesize: sizeNum,
+    filesizeStr: sizeStr,
+    filesize_str: sizeStr,
 
     /* Audio-specific for extraction */
     audio_ext: AUDIO_EXTS,
@@ -158,11 +183,20 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
  * Accept any URL, auto-detect platform, enqueue a video download.
  */
 export const downloadUniversalVideo = wrapAsync(async (req, res) => {
-  const { format_id, quality, container } = req.validated;
+  const { format_id, quality, container, live_duration } = req.validated;
 
   const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
-  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
+  const url = normalizePlatformUrl(req.validated.url, platform);
+
+  if (live_duration) {
+    const maxLiveDuration = Math.max(5, config.maxDownloadTime - 120);
+    if (live_duration > maxLiveDuration) {
+      throw Errors.ValidationError(
+        `live_duration is too long for this server (max ${maxLiveDuration}s; raise MAX_DOWNLOAD_TIME to record longer).`,
+      );
+    }
+  }
 
   // Pipeline: DETAILS via ytultra → BYTES via yt-dlp into our server → our /download/* link.
   if (platform === 'youtube' && ytultraDirectEnabled()) {
@@ -184,7 +218,7 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
       }).catch((err) => {
         jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
       });
-      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'video', status: 'started', source: 'ytultra-direct' } });
+      res.status(202).json({ success: true, data: { job_id: job.id, jobId: job.id, platform, type: 'video', status: 'started', source: 'ytultra-direct' } });
       logUsage(req.user, 'download', { platform });
       return;
     } catch (err) {
@@ -203,12 +237,7 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
     }
   }
   if (title === undefined) {
-    try {
-      const info = await fetchInfo(url, platform);
-      title = info.title;
-    } catch {
-      title = 'video';
-    }
+    title = await safeFetchTitle(fetchInfo, url, platform, 'video');
   }
 
   const job = jobStore.create({
@@ -218,6 +247,7 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
     formatId: format_id,
     quality,
     container: container || 'mp4',
+    liveDuration: live_duration,
     title,
     userId: req.user?.id || null,
   });
@@ -234,6 +264,7 @@ export const downloadUniversalVideo = wrapAsync(async (req, res) => {
     success: true,
     data: {
       job_id: job.id,
+      jobId: job.id,
       platform,
       type: 'video',
       status: 'started',
@@ -251,7 +282,7 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
 
   const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
-  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
+  const url = normalizePlatformUrl(req.validated.url, platform);
 
   if (platform === 'youtube' && ytultraDirectEnabled()) {
     try {
@@ -272,7 +303,7 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
       }).catch((err) => {
         jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
       });
-      res.status(202).json({ success: true, data: { job_id: job.id, platform, type: 'audio', status: 'started', source: 'ytultra-direct' } });
+      res.status(202).json({ success: true, data: { job_id: job.id, jobId: job.id, platform, type: 'audio', status: 'started', source: 'ytultra-direct' } });
       logUsage(req.user, 'audio', { platform });
       return;
     } catch (err) {
@@ -290,12 +321,7 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
     }
   }
   if (title === undefined) {
-    try {
-      const info = await fetchInfo(url, platform);
-      title = info.title;
-    } catch {
-      title = 'audio';
-    }
+    title = await safeFetchTitle(fetchInfo, url, platform, 'audio');
   }
 
   const job = jobStore.create({
@@ -320,6 +346,7 @@ export const downloadUniversalAudio = wrapAsync(async (req, res) => {
     success: true,
     data: {
       job_id: job.id,
+      jobId: job.id,
       platform,
       type: 'audio',
       status: 'started',
@@ -338,7 +365,7 @@ export const transcribeUniversal = wrapAsync(async (req, res) => {
 
   const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
-  const url = platform === 'vimeo' ? toEmbedUrl(req.validated.url) : req.validated.url;
+  const url = normalizePlatformUrl(req.validated.url, platform);
 
   let title;
   if (platform === 'youtube' && ytultraEnabled()) {
@@ -350,12 +377,7 @@ export const transcribeUniversal = wrapAsync(async (req, res) => {
     }
   }
   if (title === undefined) {
-    try {
-      const info = await fetchInfo(url, platform);
-      title = info.title;
-    } catch {
-      title = 'audio';
-    }
+    title = await safeFetchTitle(fetchInfo, url, platform, 'audio');
   }
 
   const job = jobStore.create({
@@ -380,6 +402,7 @@ export const transcribeUniversal = wrapAsync(async (req, res) => {
     success: true,
     data: {
       job_id: job.id,
+      jobId: job.id,
       platform,
       type: 'transcript',
       status: 'started',
@@ -390,35 +413,35 @@ export const transcribeUniversal = wrapAsync(async (req, res) => {
 
 /**
  * POST /api/thumbnail
- * YouTube via same ytultra URL: download video on server → ffmpeg frame →
- * server /download/*.jpg link. Other platforms: 422 (use /api/thumbnail CDN proxy on frontend).
+ * Extracts highest-resolution cover thumbnail for ANY supported platform
+ * and serves a downloadable /download/* image file.
  */
 export const downloadUniversalThumbnail = wrapAsync(async (req, res) => {
   const detected = detectPlatform(req.validated.url);
   const platform = detected ? detected.platform : 'generic';
-  const url = req.validated.url;
-  if (platform !== 'youtube') {
-    throw Errors.ValidationError('Server-side thumbnails support YouTube URLs only');
-  }
+  const url = normalizePlatformUrl(req.validated.url, platform);
   let title = 'thumbnail';
-  if (ytultraEnabled()) {
+  if (platform === 'youtube' && ytultraEnabled()) {
     try {
       const yt = await fetchYtultraInfo(url);
       if (yt.title) title = yt.title;
     } catch (err) {
       logger.warn({ err: err.message }, 'ytultra thumbnail title failed');
     }
+  } else {
+    title = await safeFetchTitle(fetchInfo, url, platform, 'thumbnail');
   }
   const job = jobStore.create({
     type: 'thumbnail', platform, url, title,
-    userId: req.user?.id || null, source: 'ytultra',
+    userId: req.user?.id || null,
+    source: platform === 'youtube' && ytultraEnabled() ? 'ytultra' : 'yt-dlp',
   });
   downloadQueue.add(() => downloadThumbnail(job)).catch((err) => {
     jobStore.update(job.id, { status: JobStatus.FAILED, error: err.message || String(err), completedAt: Date.now() });
   });
   res.status(202).json({
     success: true,
-    data: { job_id: job.id, platform, type: 'thumbnail', status: 'started', source: 'ytultra' },
+    data: { job_id: job.id, jobId: job.id, platform, type: 'thumbnail', status: 'started' },
   });
   logUsage(req.user, 'thumbnail', { platform });
 });

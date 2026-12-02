@@ -12,7 +12,8 @@
     "dev": "node --watch src/server.js",
     "postinstall": "bash scripts/download-binaries.sh",
     "lint": "eslint .",
-    "check": "node --check src/server.js"
+    "check": "node --check src/server.js",
+    "test:prod": "node scripts/verify-production.mjs"
   },
   "dependencies": {
     "compression": "^1.7.4",

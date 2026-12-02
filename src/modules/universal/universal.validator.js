@@ -20,6 +20,7 @@ export const universalVideoDownloadSchema = z
       .enum(['best', 'worst', ...Object.keys(VIDEO_QUALITIES)])
       .optional(),
     container: z.enum(VIDEO_CONTAINERS).optional(),
+    live_duration: z.coerce.number().int().min(5).max(86400).optional(),
   })
   .refine((d) => !(d.format_id && d.quality), {
     message: 'Provide either format_id OR quality, not both',
@@ -30,6 +31,7 @@ export const universalVideoDownloadSchema = z
     format_id: d.format_id,
     quality: d.quality,
     container: d.container,
+    live_duration: d.live_duration,
   }));
 
 export const universalAudioDownloadSchema = z.object({

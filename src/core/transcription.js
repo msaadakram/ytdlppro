@@ -148,9 +148,6 @@ function buildExtractorArgs(platform) {
     // Always include generic impersonation for better compatibility
     args.push('--extractor-args', 'generic:impersonate');
 
-    // YouTube needs android client for better format availability
-    args.push('--extractor-args', 'youtube:player_client=android,web');
-
     // Facebook requires specific extractor args to bypass restrictions
     if (platform === 'facebook') {
         args.push('--extractor-args', 'facebook:skip=dash,stories');
@@ -222,6 +219,7 @@ async function extractAudio(job) {
         '-x', // extract audio
         '--audio-format', 'm4a',
         '--audio-quality', '0',
+        '--max-filesize', String(config.maxFileSize),
         job.url,
     ];
 
@@ -631,7 +629,8 @@ async function saveTranscript(job, text, segments) {
  * 4. Update job store
  */
 export async function transcribeAudio(job) {
-    jobStore.update(job.id, { status: JobStatus.PROCESSING });
+    jobStore.update(job.id, { status: JobStatus.PROCESSING, startedAt: Date.now() });
+    recordDownload(jobStore.get(job.id) || job, 'started').catch(() => {});
     logger.info({ jobId: job.id, platform: job.platform }, 'transcription job started');
 
     let audioPath = null;

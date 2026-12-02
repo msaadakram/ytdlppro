@@ -37,7 +37,7 @@ async function boot() {
   checkMailHealth().catch(() => {});
 
   if (config.isProd && config.allowedOrigins.length === 0) {
-    logger.error('ALLOWED_ORIGINS is empty in production — the API accepts cross-origin requests from any site. Set ALLOWED_ORIGINS to your frontend origin(s).');
+    logger.warn('ALLOWED_ORIGINS is empty in production — only built-in frontend origins are allowed (unknown origins fail closed with 403). Set ALLOWED_ORIGINS to allow extra domains.');
   }
 
   server.listen(config.port, () => {

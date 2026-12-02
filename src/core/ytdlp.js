@@ -247,12 +247,12 @@ function runYtdlpJson(args, { timeoutMs }) {
             clearTimeout(timer);
             const stderr = Buffer.concat(stderrChunks).toString();
             const stdout = Buffer.concat(stdoutChunks).toString();
+            if (timedOut) return reject(Errors.DownloadFailed('yt-dlp timed out'));
             if (code !== 0) {
                 const msg = stderr.trim().split('\n').pop() || `yt-dlp exited with code ${code}`;
                 logger.warn({ code, msg }, 'yt-dlp error');
                 return reject(Errors.DownloadFailed(msg));
             }
-            if (timedOut) return reject(Errors.DownloadFailed('yt-dlp timed out'));
             try {
                 resolve(JSON.parse(stdout));
             } catch {
@@ -329,19 +329,20 @@ function setPlayerClient(args, client) {
  * On YouTube bot challenges, retries with fallback player clients.
  */
 export async function runDownload(args, platform, { onProgress, onFilename, timeoutMs = config.maxDownloadTime * 1000 } = {}) {
-    if (!args.includes('--plugin-dirs')) args.unshift(...pluginArgs());
-    const hasExtractorArgs = args.includes('--extractor-args');
+    const workArgs = [...args];
+    if (!workArgs.includes('--plugin-dirs')) workArgs.unshift(...pluginArgs());
+    const hasExtractorArgs = workArgs.includes('--extractor-args');
     if (!hasExtractorArgs) {
-        args.unshift('--extractor-args', 'generic:impersonate');
+        workArgs.unshift('--extractor-args', 'generic:impersonate');
     }
-    if (!args.includes('--proxy')) args.unshift(...proxyArgs(platform));
-    if (!args.includes('--js-runtimes')) args.unshift(...jsRuntimeArgs());
+    if (!workArgs.includes('--proxy')) workArgs.unshift(...proxyArgs(platform));
+    if (!workArgs.includes('--js-runtimes')) workArgs.unshift(...jsRuntimeArgs());
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
-        if (client) setPlayerClient(args, client);
+        if (client) setPlayerClient(workArgs, client);
         try {
-            return await runDownloadOnce(args, platform, { onProgress, onFilename, timeoutMs });
+            return await runDownloadOnce(workArgs, platform, { onProgress, onFilename, timeoutMs });
         } catch (err) {
             lastErr = err;
             if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
@@ -355,9 +356,10 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
 }
 
 function runDownloadOnce(args, platform, { onProgress, onFilename, timeoutMs }) {
-    const cleanupCookies = stageCookieArgs(args, platform);
+    const runArgs = [...args];
+    const cleanupCookies = stageCookieArgs(runArgs, platform);
     return new Promise((resolve, reject) => {
-        const proc = spawn(config.ytdlpBin, args, { windowsHide: true });
+        const proc = spawn(config.ytdlpBin, runArgs, { windowsHide: true });
         let timedOut = false;
         let lastFilename = null;
         let stderrBuffer = '';

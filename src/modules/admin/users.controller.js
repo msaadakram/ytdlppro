@@ -63,8 +63,12 @@ export const adminGetUser = wrapAsync(async (req, res) => {
   const monthStart = new Date();
   monthStart.setDate(1);
   monthStart.setHours(0, 0, 0, 0);
-  const [dlCount, usageMonth, sessions, keys, recentInvoices] = await Promise.all([
+  const [dlCount, dlCompleted, dlFailed, dlStarted, recentDownloads, usageMonth, sessions, keys, recentInvoices] = await Promise.all([
     db.collection('downloads').countDocuments({ user_id: user._id }),
+    db.collection('downloads').countDocuments({ user_id: user._id, status: 'completed' }),
+    db.collection('downloads').countDocuments({ user_id: user._id, status: 'failed' }),
+    db.collection('downloads').countDocuments({ user_id: user._id, status: 'started' }),
+    db.collection('downloads').find({ user_id: user._id }).sort({ created_at: -1 }).limit(10).toArray(),
     db.collection('usage_events').countDocuments({ user_id: user._id, created_at: { $gte: monthStart } }),
     db.collection('user_sessions').countDocuments({ user_id: user._id, expires_at: { $gt: new Date() } }),
     db.collection('api_keys').countDocuments({ user_id: user._id, revoked: { $ne: true } }),
@@ -76,9 +80,24 @@ export const adminGetUser = wrapAsync(async (req, res) => {
       user: adminUserShape(user),
       stats: {
         downloads_total: dlCount,
+        downloads_completed: dlCompleted,
+        downloads_failed: dlFailed,
+        downloads_started: dlStarted,
         requests_this_month: usageMonth,
         active_sessions: sessions,
         api_keys: keys,
+        recent_downloads: recentDownloads.map((d) => ({
+          id: d._id.toString(),
+          title: d.title || d.filename || d.source_url || 'Untitled',
+          platform: d.platform || 'generic',
+          type: d.type || 'video',
+          format_label: d.format_label || null,
+          size: d.size || 0,
+          status: d.status || 'completed',
+          error: d.error || null,
+          source_url: d.source_url || null,
+          created_at: d.created_at || null,
+        })),
         recent_invoices: recentInvoices.map((inv) => ({
           number: inv.number,
           amount: inv.amount,

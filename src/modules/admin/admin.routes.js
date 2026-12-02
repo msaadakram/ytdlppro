@@ -14,7 +14,14 @@ import {
 import {
   getSystem,
   runCleanupNow,
+  pauseQueue,
+  resumeQueue,
   listJobs,
+  getJobDetail,
+  deleteSingleJob,
+  retryFailedJob,
+  listAdminDownloads,
+  deleteAdminDownload,
   clearJobs,
   listAudit,
   listInvoices,
@@ -60,8 +67,15 @@ router.get('/overview', requireAuth, adminOverview);
 // System, jobs, audit, invoices
 router.get('/system', requireAuth, getSystem);
 router.post('/system/cleanup', requireAuth, infoLimiter, runCleanupNow);
+router.post('/system/queue/pause', requireAuth, infoLimiter, pauseQueue);
+router.post('/system/queue/resume', requireAuth, infoLimiter, resumeQueue);
 router.get('/jobs', requireAuth, listJobs);
+router.get('/jobs/:id', requireAuth, getJobDetail);
+router.delete('/jobs/:id', requireAuth, deleteSingleJob);
+router.post('/jobs/:id/retry', requireAuth, infoLimiter, retryFailedJob);
 router.delete('/jobs', requireAuth, clearJobs);
+router.get('/downloads', requireAuth, listAdminDownloads);
+router.delete('/downloads/:id', requireAuth, deleteAdminDownload);
 router.get('/audit', requireAuth, listAudit);
 router.get('/invoices', requireAuth, listInvoices);
 

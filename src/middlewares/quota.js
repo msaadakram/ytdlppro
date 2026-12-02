@@ -52,9 +52,9 @@ function minuteCheck(userId, limit) {
   return w.count <= limit;
 }
 
-function anonMinuteCheck(ip, limit) {
+function anonMinuteCheck(ip, bucket, limit) {
   const now = Date.now();
-  const key = `ip:${ip || 'unknown'}`;
+  const key = `ip:${ip || 'unknown'}:${bucket}`;
   let w = anonWindows.get(key);
   if (!w || now - w.start >= 60_000) {
     w = { start: now, count: 0 };
@@ -112,9 +112,11 @@ export function metered(platform, { log = true } = {}) {
       if (!req.user) {
         // Anonymous backstop: IP rate-limits already apply at the router
         // layer, but expensive yt-dlp jobs need a tighter per-IP minute
-        // budget here (info is cheap, download/audio/transcribe are not).
+        // budget here (info is cheap, download/audio/transcribe are not),
+        // kept in separate buckets so previewing links never blocks downloads.
+        const anonBucket = kind === 'info' ? 'info' : 'job';
         const anonLimit = kind === 'info' ? 30 : 10;
-        if (!anonMinuteCheck(req.ip, anonLimit)) {
+        if (!anonMinuteCheck(req.ip, anonBucket, anonLimit)) {
           throw new HttpError(
             429,
             'ANON_RATE_LIMIT',

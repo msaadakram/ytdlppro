@@ -13,8 +13,8 @@ export function domainMatch(host, base) {
 const detectors = [
   { platform: 'youtube',     test: (h) => h === 'youtu.be' || domainMatch(h, 'youtube.com') || domainMatch(h, 'youtube-nocookie.com') },
   { platform: 'tiktok',      test: (h) => domainMatch(h, 'tiktok.com') },
-  { platform: 'instagram',   test: (h) => domainMatch(h, 'instagram.com') },
-  { platform: 'facebook',    test: (h) => domainMatch(h, 'facebook.com') || domainMatch(h, 'fb.watch') },
+  { platform: 'instagram',   test: (h) => domainMatch(h, 'instagram.com') || domainMatch(h, 'instagr.am') },
+  { platform: 'facebook',    test: (h) => domainMatch(h, 'facebook.com') || domainMatch(h, 'fb.watch') || domainMatch(h, 'fb.com') },
   { platform: 'vimeo',       test: (h) => domainMatch(h, 'vimeo.com') },
   { platform: 'twitch',      test: (h) => domainMatch(h, 'twitch.tv') },
   { platform: 'dailymotion', test: (h) => domainMatch(h, 'dailymotion.com') || domainMatch(h, 'dai.ly') },
@@ -22,10 +22,31 @@ const detectors = [
   { platform: 'soundcloud',  test: (h) => domainMatch(h, 'soundcloud.com') || domainMatch(h, 'on.soundcloud.com') },
   { platform: 'kick',        test: (h) => domainMatch(h, 'kick.com') },
   { platform: 'snapchat',    test: (h) => domainMatch(h, 'snapchat.com') },
-  { platform: 'linkedin',    test: (h) => domainMatch(h, 'linkedin.com') },
-  { platform: 'pinterest',   test: (h) => domainMatch(h, 'pinterest.com') || domainMatch(h, 'pin.it') },
-  { platform: 'niconico',    test: (h) => domainMatch(h, 'nicovideo.jp') || domainMatch(h, 'niconico.jp') },
+  { platform: 'linkedin',    test: (h) => domainMatch(h, 'linkedin.com') || domainMatch(h, 'lnkd.in') },
+  { platform: 'pinterest',   test: (h) => domainMatch(h, 'pin.it') || /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$/i.test(h) },
+  { platform: 'niconico',    test: (h) => domainMatch(h, 'nicovideo.jp') || domainMatch(h, 'niconico.jp') || domainMatch(h, 'nico.ms') },
+  { platform: 'twitter',     test: (h) => domainMatch(h, 'x.com') || domainMatch(h, 'twitter.com') },
+  { platform: 'bilibili',    test: (h) => domainMatch(h, 'bilibili.com') || domainMatch(h, 'b23.tv') },
+  { platform: 'twitcasting', test: (h) => domainMatch(h, 'twitcasting.tv') },
+  { platform: 'threads',     test: (h) => domainMatch(h, 'threads.net') || domainMatch(h, 'threads.com') },
+  { platform: 'bluesky',     test: (h) => domainMatch(h, 'bsky.app') },
+  { platform: 'rumble',      test: (h) => domainMatch(h, 'rumble.com') },
+  { platform: 'vk',          test: (h) => domainMatch(h, 'vk.com') || domainMatch(h, 'vkvideo.ru') },
+  { platform: 'okru',        test: (h) => domainMatch(h, 'ok.ru') },
+  { platform: 'tumblr',      test: (h) => domainMatch(h, 'tumblr.com') },
+  { platform: 'streamable',  test: (h) => domainMatch(h, 'streamable.com') },
+  { platform: 'loom',        test: (h) => domainMatch(h, 'loom.com') },
+  { platform: 'bandcamp',    test: (h) => domainMatch(h, 'bandcamp.com') },
+  { platform: 'mixcloud',    test: (h) => domainMatch(h, 'mixcloud.com') },
+  { platform: 'ted',         test: (h) => domainMatch(h, 'ted.com') },
+  { platform: 'imgur',       test: (h) => domainMatch(h, 'imgur.com') },
+  { platform: '9gag',        test: (h) => domainMatch(h, '9gag.com') },
+  { platform: 'odysee',      test: (h) => domainMatch(h, 'odysee.com') },
+  { platform: 'coub',        test: (h) => domainMatch(h, 'coub.com') },
+  { platform: 'medal',       test: (h) => domainMatch(h, 'medal.tv') },
 ];
+
+export const DETECTED_PLATFORM_NAMES = detectors.map((d) => d.platform);
 
 const CACHE = new Map();
 const CACHE_MAX = 2000;

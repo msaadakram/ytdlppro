@@ -13,6 +13,7 @@ import { requestMetrics } from './middlewares/metrics.js';
 import { stripeWebhook } from './modules/billing/billing.controller.js';
 import { wrapAsync } from './middlewares/error.js';
 import { HttpError } from './utils/HttpError.js';
+import { DETECTED_PLATFORM_NAMES } from './utils/platformDetector.js';
 
 // Origins that may call this API cross-origin. `ALLOWED_ORIGINS` extends
 // this; production fails closed for unknown origins.
@@ -21,6 +22,9 @@ const BUILTIN_FRONTEND_ORIGINS = [
     'https://www.kick-downloader.tech',
     'https://nico-downloader.tech',
     'https://www.nico-downloader.tech',
+    'https://downforge.me',
+    'https://www.downforge.me',
+    'https://niconico.figma.site',
     'http://localhost:3000',
     'http://localhost:5173',
     'http://localhost:8443',
@@ -98,7 +102,10 @@ export function createApp() {
   app.use(
     morgan(config.isProd ? 'combined' : 'dev', {
       stream,
-      skip: (req) => req.path === '/api/health' || req.path === '/api/status',
+      skip: (req) => {
+        const u = req.originalUrl || req.url || '';
+        return u.startsWith('/api/health') || u.startsWith('/api/status');
+      },
     })
   );
 
@@ -109,10 +116,7 @@ export function createApp() {
   app.get('/', (_req, res) => {
     res.json({
       success: true, data: {
-        name: 'ytback', version: '2.0.0', platforms: [
-          'youtube', 'tiktok', 'instagram', 'facebook', 'vimeo', 'twitch', 'dailymotion', 'reddit', 'soundcloud',
-          'kick', 'snapchat', 'linkedin', 'pinterest', 'niconico'
-        ], docs: '/api/health'
+        name: 'ytback', version: '2.1.0', platforms: DETECTED_PLATFORM_NAMES, docs: '/api/health'
       }
     });
   });

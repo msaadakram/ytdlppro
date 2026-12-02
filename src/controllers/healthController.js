@@ -8,6 +8,7 @@ import { cookieStore } from '../core/cookieStore.js';
 import downloadQueue from '../queue/index.js';
 import { getMailStatus } from '../utils/mailer.js';
 import { config } from '../config/index.js';
+import { DETECTED_PLATFORM_NAMES } from '../utils/platformDetector.js';
 
 const startedAt = Date.now();
 
@@ -15,10 +16,7 @@ const pkg = JSON.parse(
   fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8')
 );
 
-const SUPPORTED_PLATFORMS = [
-  'youtube', 'tiktok', 'instagram', 'facebook', 'vimeo', 'twitch', 'dailymotion', 'reddit', 'soundcloud',
-  'kick', 'snapchat', 'linkedin', 'pinterest', 'niconico'
-];
+const SUPPORTED_PLATFORMS = DETECTED_PLATFORM_NAMES;
 
 /** Endpoints shown on the public status page, with the metric key used to look up live stats. */
 const MONITORED_ENDPOINTS = [
@@ -30,6 +28,7 @@ const MONITORED_ENDPOINTS = [
   { key: 'POST /api/niconico/audio', path: '/api/niconico/audio', method: 'POST', group: 'niconico', desc: 'NicoNico audio extraction' },
   { key: 'POST /api/download', path: '/api/download', method: 'POST', group: 'download', desc: 'Video download' },
   { key: 'POST /api/audio', path: '/api/audio', method: 'POST', group: 'download', desc: 'Audio extraction' },
+  { key: 'POST /api/thumbnail', path: '/api/thumbnail', method: 'POST', group: 'download', desc: 'Cover thumbnail extraction' },
   { key: 'POST /api/transcribe', path: '/api/transcribe', method: 'POST', group: 'transcription', desc: 'AI transcripts' },
   { key: 'POST /api/youtube/info', path: '/api/youtube/info', method: 'POST', group: 'platform', desc: 'YouTube metadata' },
 ];

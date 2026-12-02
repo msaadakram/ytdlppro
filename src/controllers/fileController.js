@@ -5,6 +5,28 @@ import { Errors } from '../utils/HttpError.js';
 import { wrapAsync } from '../middlewares/error.js';
 import { sanitizeFilename } from '../utils/format.js';
 
+const MIME_BY_EXT = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/ogg',
+  '.ogg': 'audio/ogg',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+};
+
 export const downloadFile = wrapAsync(async (req, res) => {
   const rawName = req.params.filename;
   if (!rawName) throw Errors.BadRequest('filename is required');
@@ -25,9 +47,11 @@ export const downloadFile = wrapAsync(async (req, res) => {
   const range = req.headers.range;
   const total = stat.size;
   const safeName = sanitizeFilename(base);
+  const ext = path.extname(safeName).toLowerCase();
+  const contentType = MIME_BY_EXT[ext] || 'application/octet-stream';
 
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   res.setHeader('Cache-Control', 'no-store');
 
