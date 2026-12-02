@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "postinstall": "bash scripts/download-binaries.sh && npm run build:admin",
+    "postinstall": "npm run build:admin; bash scripts/download-binaries.sh",
     "lint": "eslint .",
     "check": "node --check src/server.js",
     "test:prod": "node scripts/verify-production.mjs",
