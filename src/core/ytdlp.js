@@ -93,7 +93,7 @@ function pluginArgs() {
  * `playerClient` overrides the YouTube player client (used for bot-check
  * fallback rotation: android,web → android → web).
  */
-function buildExtractorArgs(platform, playerClient = 'android,web') {
+function buildExtractorArgs(platform, playerClient = 'android,web', impersonateTarget) {
     const args = [];
 
     // Always include generic impersonation for better compatibility
@@ -119,10 +119,11 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
 
     // Rumble sits behind a Cloudflare bot fight: plain requests receive the
     // "Just a moment..." JS challenge (HTTP 403 on the embedJS metadata
-    // endpoint). Chrome impersonation (curl_cffi TLS fingerprint) passes
-    // reliably — verified against the live embed endpoint.
+    // endpoint). Chrome impersonation (curl_cffi TLS fingerprint) helps but
+    // still gets walled intermittently from datacenter IPs, so callers rotate
+    // targets on bot-wall errors (see IMPERSONATE_FALLBACKS).
     if (platform === 'rumble') {
-        args.push('--impersonate', 'chrome');
+        args.push('--impersonate', impersonateTarget || 'chrome');
     }
 
     return args;
@@ -134,6 +135,30 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
  * where the old forced `android,web` combination hit the bot check.
  */
 const YT_CLIENT_FALLBACKS = [null, 'web', 'android', 'tv'];
+
+/**
+ * Impersonation targets to try in order for bot-walled platforms (Rumble).
+ * A single TLS fingerprint gets 403s intermittently from datacenter IPs
+ * (observed live on 2026-12-11: info failed, then a download with the same
+ * target succeeded seconds later); rotating chrome -> safari lifts the
+ * success rate materially.
+ */
+const IMPERSONATE_FALLBACKS = ['chrome', 'safari'];
+
+function isBotWallError(msg) {
+    return /http error 403|403: forbidden|412|precondition failed|just a moment/i.test(String(msg || ''));
+}
+
+/** Set (or replace) the --impersonate target value inside an args array. */
+function setImpersonate(args, target) {
+    const idx = args.indexOf('--impersonate');
+    if (idx !== -1) {
+        if (args[idx + 1] && !String(args[idx + 1]).startsWith('-')) args[idx + 1] = target;
+        else args.splice(idx + 1, 0, target);
+    } else {
+        args.unshift('--impersonate', target);
+    }
+}
 
 /**
  * True when a failure means "no usable format with this selector" (retryable
@@ -175,36 +200,46 @@ function jsRuntimeArgs() {
 
 export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadTime * 1000 } = {}) {
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
+    const impersonateTargets = platform === 'rumble' ? IMPERSONATE_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
-        const args = [
-            '--no-warnings',
-            '--no-playlist',
-            '--dump-single-json',
-            '--no-check-certificate',
-            ...pluginArgs(),
-            ...proxyArgs(platform),
-            ...sleepArgs(platform),
-            ...jsRuntimeArgs(),
-            ...buildExtractorArgs(platform, client || undefined),
-            url,
-        ];
-        const cleanupCookies = stageCookieArgs(args, platform);
-        try {
-            const info = await runYtdlpJson(args, { timeoutMs });
-            if (client && client !== clients[0]) {
-                logger.info({ platform, client }, 'yt-dlp info succeeded on fallback player client');
+        for (const impersonateTarget of impersonateTargets) {
+            const args = [
+                '--no-warnings',
+                '--no-playlist',
+                '--dump-single-json',
+                '--no-check-certificate',
+                ...pluginArgs(),
+                ...proxyArgs(platform),
+                ...sleepArgs(platform),
+                ...jsRuntimeArgs(),
+                ...buildExtractorArgs(platform, client || undefined, impersonateTarget || undefined),
+                url,
+            ];
+            const cleanupCookies = stageCookieArgs(args, platform);
+            try {
+                const info = await runYtdlpJson(args, { timeoutMs });
+                if (client && client !== clients[0]) {
+                    logger.info({ platform, client }, 'yt-dlp info succeeded on fallback player client');
+                }
+                if (impersonateTarget && impersonateTarget !== impersonateTargets[0]) {
+                    logger.info({ platform, impersonateTarget }, 'yt-dlp info succeeded on fallback impersonate target');
+                }
+                return info;
+            } catch (err) {
+                lastErr = err;
+                if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
+                    logger.warn({ platform, client, err: err.message }, 'bot challenge; retrying with next player client');
+                    break;
+                }
+                if (platform === 'rumble' && impersonateTarget !== impersonateTargets[impersonateTargets.length - 1] && isBotWallError(err.message)) {
+                    logger.warn({ platform, impersonateTarget, err: err.message }, 'bot wall; retrying with next impersonate target');
+                    continue;
+                }
+                throw err;
+            } finally {
+                cleanupCookies();
             }
-            return info;
-        } catch (err) {
-            lastErr = err;
-            if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
-                logger.warn({ platform, client, err: err.message }, 'bot challenge; retrying with next player client');
-                continue;
-            }
-            throw err;
-        } finally {
-            cleanupCookies();
         }
     }
     throw lastErr;
@@ -349,18 +384,26 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     // Chrome impersonation as info fetches (see buildExtractorArgs).
     if (platform === 'rumble' && !workArgs.includes('--impersonate')) workArgs.unshift('--impersonate', 'chrome');
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
+    const impersonateTargets = platform === 'rumble' ? IMPERSONATE_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
-        if (client) setPlayerClient(workArgs, client);
-        try {
-            return await runDownloadOnce(workArgs, platform, { onProgress, onFilename, timeoutMs });
-        } catch (err) {
-            lastErr = err;
-            if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
-                logger.warn({ platform, client, err: err.message }, 'download bot challenge; retrying with next player client');
-                continue;
+        for (const impersonateTarget of impersonateTargets) {
+            if (client) setPlayerClient(workArgs, client);
+            if (impersonateTarget) setImpersonate(workArgs, impersonateTarget);
+            try {
+                return await runDownloadOnce(workArgs, platform, { onProgress, onFilename, timeoutMs });
+            } catch (err) {
+                lastErr = err;
+                if (platform === 'youtube' && client !== clients[clients.length - 1] && isRetryableClientError(err.message)) {
+                    logger.warn({ platform, client, err: err.message }, 'download bot challenge; retrying with next player client');
+                    break;
+                }
+                if (platform === 'rumble' && impersonateTarget !== impersonateTargets[impersonateTargets.length - 1] && isBotWallError(err.message)) {
+                    logger.warn({ platform, impersonateTarget, err: err.message }, 'download bot wall; retrying with next impersonate target');
+                    continue;
+                }
+                throw err;
             }
-            throw err;
         }
     }
     throw lastErr;
