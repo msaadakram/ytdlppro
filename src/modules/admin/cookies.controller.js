@@ -16,7 +16,9 @@ const TEST_URLS = {
   tiktok: 'https://www.tiktok.com/@tiktok',
   instagram: 'https://www.instagram.com/reel/C8T_l0sR6e_/',
   facebook: 'https://www.facebook.com/watch/?v=10153274184191729',
-  vimeo: 'https://vimeo.com/76979871',
+  // 76979871 ("The New Vimeo Player") now serves DRM-flagged renditions to
+  // yt-dlp, so downloads fail even though info succeeds; 33951933 is clean.
+  vimeo: 'https://vimeo.com/33951933',
   twitch: 'https://www.twitch.tv/ninja',
   dailymotion: 'https://www.dailymotion.com/video/x8d5tne',
   reddit: 'https://www.reddit.com/r/videos/comments/6yn8f8/',

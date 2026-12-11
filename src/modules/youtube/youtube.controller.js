@@ -90,8 +90,8 @@ export const getYouTubeInfo = wrapAsync(async (req, res) => {
     }
     const info = await fetchInfo(url, 'youtube');
 
-    const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
-    const isAudio = (f) => f.acodec && f.acodec !== 'none';
+    const isVideo = (f) => f.vcodec !== 'none' && f.ext !== 'mhtml' && Boolean(f.vcodec || f.resolution || ['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi', '3gp', 'ts'].includes(String(f.ext || '').toLowerCase()) || f.width || f.height);
+    const isAudio = (f) => f.acodec !== 'none' && Boolean(f.acodec || ['mp3', 'm4a', 'aac', 'opus', 'ogg', 'wav', 'flac', 'weba'].includes(String(f.ext || '').toLowerCase()));
     const formats = Array.isArray(info.formats) ? info.formats : [];
 
     const subtitles = info.subtitles ? Object.keys(info.subtitles) : [];

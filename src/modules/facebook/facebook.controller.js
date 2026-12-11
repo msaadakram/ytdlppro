@@ -9,7 +9,7 @@ import {
     INFO_FETCH_TIMEOUT_MS,
     classifyMediaFetchError,
     formatSizeOrNull,
-    mapStandardFormat,
+    mapStandardFormat, partitionFormats,
     mapThumbnails,
     safeFetchTitle,
     safeUploadDate,
@@ -29,15 +29,14 @@ export const getFacebookInfo = wrapAsync(async (req, res) => {
         }
         // Facebook serves login-wall HTML to datacenter IPs, which surfaces
         // as parse/format errors. Point at the fix instead of raw output.
-        throw Errors.DownloadFailed(
+        throw new HttpError(
+            422,
+            'VIDEO_FETCH_FAILED',
             `${err.message || 'Facebook extraction failed.'} Tip: Facebook usually requires a logged-in session — add account cookies via Admin → Platform Cookies → Facebook, then retry.`,
         );
     }
 
-    const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
-    const isAudio = (f) => f.acodec && f.acodec !== 'none';
-    const isAudioOnly = (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
-    const formats = Array.isArray(info.formats) ? info.formats : [];
+    const { videoFormats, audioFormats, audioOnlyFormats } = partitionFormats(info);
     const size = info.filesize ?? info.filesize_approx ?? null;
 
     const data = {
@@ -58,9 +57,9 @@ export const getFacebookInfo = wrapAsync(async (req, res) => {
         commentCount: info.comment_count,
         shareCount: info.repost_count,
         extractor: info.extractor_key,
-        videoFormats: formats.filter(isVideo).map(mapStandardFormat),
-        audioFormats: formats.filter(isAudio).map(mapStandardFormat),
-        audioOnlyFormats: formats.filter(isAudioOnly).map(mapStandardFormat),
+        videoFormats,
+        audioFormats,
+        audioOnlyFormats,
         bestFormat: info.format_id ? mapStandardFormat(info) : null,
         filesize: size,
         filesizeStr: formatSizeOrNull(size),

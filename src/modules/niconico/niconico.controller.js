@@ -10,7 +10,7 @@ import {
     INFO_FETCH_TIMEOUT_MS,
     classifyMediaFetchError,
     formatSizeOrNull,
-    mapStandardFormat,
+    mapStandardFormat, partitionFormats,
     mapThumbnails,
     safeFetchTitle,
     safeUploadDate,
@@ -29,10 +29,7 @@ export const getNiconicoInfo = wrapAsync(async (req, res) => {
         throw classifyMediaFetchError(err, 'NicoNico');
     }
 
-    const isVideo = (f) => f.vcodec && f.vcodec !== 'none';
-    const isAudio = (f) => f.acodec && f.acodec !== 'none';
-    const isAudioOnly = (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
-    const formats = Array.isArray(info.formats) ? info.formats : [];
+    const { videoFormats, audioFormats, audioOnlyFormats } = partitionFormats(info);
     const size = info.filesize ?? info.filesize_approx ?? null;
 
     const data = {
@@ -53,9 +50,9 @@ export const getNiconicoInfo = wrapAsync(async (req, res) => {
         commentCount: info.comment_count ?? null,
         likeCount: info.like_count ?? null,
         extractor: info.extractor_key,
-        videoFormats: formats.filter(isVideo).map(mapStandardFormat),
-        audioFormats: formats.filter(isAudio).map(mapStandardFormat),
-        audioOnlyFormats: formats.filter(isAudioOnly).map(mapStandardFormat),
+        videoFormats,
+        audioFormats,
+        audioOnlyFormats,
         bestFormat: info.format_id ? mapStandardFormat(info) : null,
         filesize: size,
         filesizeStr: formatSizeOrNull(size),

@@ -25,6 +25,7 @@ import {
   classifyMediaFetchError,
   formatSizeOrNull,
   mapStandardFormat,
+  partitionFormats,
   safeUploadDate,
 } from '../src/utils/platformHelpers.js';
 import { isDailymotionUrl } from '../src/modules/dailymotion/dailymotion.utils.js';
@@ -235,8 +236,49 @@ await test('classifyMediaFetchError maps yt-dlp failures to structured HTTP code
   assert.ok(gone.message.includes('SoundCloud'));
 
   const to = classifyMediaFetchError(new Error('yt-dlp timed out'), 'kick');
-  assert.equal(to.statusCode, 504);
+  // 422 (not 504): Cloudflare replaces origin 5xx bodies with its own bare
+  // "error code: 502" page, so timeouts must ride a 4xx status to reach clients.
+  assert.equal(to.statusCode, 422);
   assert.equal(to.code, 'VIDEO_TIMEOUT');
+
+  const unsupported = classifyMediaFetchError(new Error('ERROR: Unsupported URL: https://www.threads.com/@x/post/abc'), 'threads');
+  assert.equal(unsupported.statusCode, 422);
+  assert.equal(unsupported.code, 'VIDEO_UNSUPPORTED');
+
+  const botwall = classifyMediaFetchError(new Error('ERROR: Unable to download webpage: HTTP Error 412: Precondition Failed'), 'bilibili');
+  assert.equal(botwall.statusCode, 403);
+  assert.equal(botwall.code, 'VIDEO_RESTRICTED_ACCESS');
+
+  const fetchFailed = classifyMediaFetchError(new Error('ERROR: Failed to get m3u8 playlist'), 'twitcasting');
+  assert.equal(fetchFailed.statusCode, 422);
+  assert.equal(fetchFailed.code, 'VIDEO_FETCH_FAILED');
+
+  const generic = classifyMediaFetchError(new Error('ERROR: something completely unexpected'), 'loom');
+  assert.equal(generic.statusCode, 422);
+  assert.equal(generic.code, 'VIDEO_FETCH_FAILED');
+});
+
+await test('partitionFormats keeps null-codec formats (Twitch clips) and synthesizes single-format infos', () => {
+  const twitchLike = partitionFormats({
+    formats: [
+      { format_id: '720', ext: 'mp4', vcodec: null, acodec: null, resolution: '720p', height: 720 },
+      { format_id: '360', ext: 'mp4', vcodec: null, acodec: null, resolution: '360p', height: 360 },
+    ],
+  });
+  assert.equal(twitchLike.videoFormats.length, 2);
+
+  const single = partitionFormats({ url: 'https://cdn.example.com/v.mp4', ext: 'mp4', format_id: 'best' });
+  assert.equal(single.videoFormats.length, 1);
+
+  const mixed = partitionFormats({
+    formats: [
+      { format_id: '137', ext: 'mp4', vcodec: 'avc1', acodec: 'none', resolution: '1920x1080' },
+      { format_id: '140', ext: 'm4a', vcodec: 'none', acodec: 'mp4a' },
+    ],
+  });
+  assert.equal(mixed.videoFormats.length, 1);
+  assert.equal(mixed.audioFormats.length, 1);
+  assert.equal(mixed.audioOnlyFormats.length, 1);
 });
 
 console.log('\n[3/4] Express Production HTTP Server Integration Checks');
@@ -602,7 +644,8 @@ process.exit(0);
       assert.ok(caught, 'Expected fetchInfo to reject on timeout');
       assert.match(caught.message, /timed out/i);
       const classified = classifyMediaFetchError(caught, 'twitter');
-      assert.equal(classified.statusCode, 504);
+      // 422 not 504: Cloudflare replaces origin 5xx bodies (see platformHelpers).
+      assert.equal(classified.statusCode, 422);
       assert.equal(classified.code, 'VIDEO_TIMEOUT');
     });
 

@@ -66,6 +66,64 @@ export function mapStandardFormat(f) {
   };
 }
 
+const VIDEO_FORMAT_EXTS = ['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi', '3gp', 'ts'];
+const AUDIO_FORMAT_EXTS = ['mp3', 'm4a', 'aac', 'opus', 'ogg', 'wav', 'flac', 'weba'];
+
+/**
+ * Format classification that tolerates yt-dlp infos where vcodec/acodec are
+ * null (unset) instead of 'none' — e.g. Twitch clips report null codecs with
+ * a resolution, LinkedIn/Tumblr/Loom return progressive MP4s with no codec
+ * fields. The old `f.vcodec && f.vcodec !== 'none'` test dropped those
+ * formats entirely, leaving the UI with no selectable qualities even though
+ * downloads worked.
+ */
+export function isVideoFormat(f) {
+  if (!f || f.vcodec === 'none' || f.ext === 'mhtml') return false;
+  return Boolean(
+    f.vcodec
+    || f.resolution
+    || VIDEO_FORMAT_EXTS.includes(String(f.ext || '').toLowerCase())
+    || f.width
+    || f.height,
+  );
+}
+
+export function isAudioFormat(f) {
+  if (!f || f.acodec === 'none') return false;
+  return Boolean(f.acodec || AUDIO_FORMAT_EXTS.includes(String(f.ext || '').toLowerCase()));
+}
+
+export function isAudioOnlyFormat(f) {
+  return Boolean(f) && (!f.vcodec || f.vcodec === 'none') && isAudioFormat(f);
+}
+
+/**
+ * Raw formats for an info dict. Falls back to a synthesized single format
+ * from the top-level fields when yt-dlp returned a direct URL with no
+ * formats list (single-file infos from several extractors).
+ */
+export function getInfoFormats(info) {
+  if (Array.isArray(info?.formats) && info.formats.length) return info.formats;
+  if (info?.url) {
+    return [{ ...info, format_id: info.format_id || 'best' }];
+  }
+  return [];
+}
+
+/** Partition an info dict's formats into mapped video/audio lists. */
+export function partitionFormats(info) {
+  const formats = getInfoFormats(info);
+  return {
+    formats,
+    videoFormats: formats.filter(isVideoFormat).map(mapStandardFormat),
+    audioFormats: formats.filter(isAudioFormat).map(mapStandardFormat),
+    audioOnlyFormats: formats.filter(isAudioOnlyFormat).map(mapStandardFormat),
+    videoWithAudioFormats: formats
+      .filter((f) => isVideoFormat(f) && isAudioFormat(f))
+      .map(mapStandardFormat),
+  };
+}
+
 const PLATFORM_LABELS = {
   niconico: 'NicoNico',
   tiktok: 'TikTok',
@@ -104,7 +162,14 @@ const PLATFORM_LABELS = {
 
 /**
  * Translates raw yt-dlp stderr failures into clean structured HTTP errors
- * (403 / 404 / 422 / 504) so frontend clients display accurate user messages.
+ * (403 / 404 / 422) so frontend clients display accurate user messages.
+ *
+ * NOTE: never surface extraction failures as 5xx. The API sits behind
+ * Cloudflare, which replaces origin 502/504 responses with its own bare
+ * "error code: 502" text page (verified live: origin uptime was continuous,
+ * 403/404 JSON passed through untouched, 502 JSON was swapped). Timeouts
+ * and generic upstream failures therefore use 422 with a precise code
+ * (VIDEO_TIMEOUT / VIDEO_FETCH_FAILED) so the JSON body reaches clients.
  */
 export function classifyMediaFetchError(err, platform = 'media') {
   if (err instanceof HttpError && err.statusCode >= 400 && err.statusCode < 500) {
@@ -119,6 +184,20 @@ export function classifyMediaFetchError(err, platform = 'media') {
   const raw = String(err?.message || '');
   const low = raw.toLowerCase();
 
+  if (/unsupported url/i.test(low)) {
+    return new HttpError(
+      422,
+      'VIDEO_UNSUPPORTED',
+      `${label} link is not supported by the extractor (the site may have changed its URL format).`
+    );
+  }
+  if (/412|precondition failed|bot wall|captcha|are you a robot|just a moment|http error 403|error 403/i.test(low)) {
+    return new HttpError(
+      403,
+      'VIDEO_RESTRICTED_ACCESS',
+      `${label} blocked automated access from this server (bot wall). Please retry later or try another link.`
+    );
+  }
   if (/not available in your country|geo[- ]?restrict|geo[- ]?block|outside japan|japan only|area restrict|country/i.test(low)) {
     return new HttpError(
       403,
@@ -156,12 +235,29 @@ export function classifyMediaFetchError(err, platform = 'media') {
   }
   if (/timed? ?out|timeout/i.test(low)) {
     return new HttpError(
-      504,
+      422,
       'VIDEO_TIMEOUT',
       `${label} took too long to respond or restricted access to this video. Verify it is public and try again.`
     );
   }
-  return err;
+  if (/no video formats found|no formats found|requested format is not available|formats? (are )?unavailable|unable to extract/i.test(low)) {
+    return new HttpError(
+      422,
+      'VIDEO_FETCH_FAILED',
+      `${label} returned no downloadable formats for this link. The video may be restricted, paywalled, or removed.`
+    );
+  }
+  // Generic upstream failure (previously fell through as HTTP 502, which
+  // Cloudflare replaced with an opaque text page). Surface a structured
+  // 422 with the upstream detail instead.
+  const detail = raw.replace(/^ERROR:\s*/i, '').trim().split('\n').pop().slice(0, 200);
+  return new HttpError(
+    422,
+    'VIDEO_FETCH_FAILED',
+    detail
+      ? `${label} extraction failed: ${detail}`
+      : `${label} extraction failed. Please verify the link is public and try again.`
+  );
 }
 
 /**

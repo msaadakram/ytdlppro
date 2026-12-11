@@ -117,6 +117,14 @@ function buildExtractorArgs(platform, playerClient = 'android,web') {
         args.push('--extractor-args', 'facebook:skip=dash,stories');
     }
 
+    // Rumble sits behind a Cloudflare bot fight: plain requests receive the
+    // "Just a moment..." JS challenge (HTTP 403 on the embedJS metadata
+    // endpoint). Chrome impersonation (curl_cffi TLS fingerprint) passes
+    // reliably — verified against the live embed endpoint.
+    if (platform === 'rumble') {
+        args.push('--impersonate', 'chrome');
+    }
+
     return args;
 }
 
@@ -337,6 +345,9 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     }
     if (!workArgs.includes('--proxy')) workArgs.unshift(...proxyArgs(platform));
     if (!workArgs.includes('--js-runtimes')) workArgs.unshift(...jsRuntimeArgs());
+    // Rumble downloads re-run extraction inside yt-dlp, so they need the same
+    // Chrome impersonation as info fetches (see buildExtractorArgs).
+    if (platform === 'rumble' && !workArgs.includes('--impersonate')) workArgs.unshift('--impersonate', 'chrome');
     const clients = platform === 'youtube' ? YT_CLIENT_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {

@@ -19,6 +19,7 @@ import {
   classifyMediaFetchError,
   formatSizeOrNull,
   mapStandardFormat,
+  partitionFormats,
   safeFetchTitle,
   safeUploadDate,
 } from '../../utils/platformHelpers.js';
@@ -104,20 +105,7 @@ export const getUniversalInfo = wrapAsync(async (req, res) => {
   } catch (err) {
     throw classifyMediaFetchError(err, platform);
   }
-  const formats = Array.isArray(info.formats) ? info.formats : [];
-
-  const isVideo = (f) =>
-    platform === 'kick'
-      ? (f.vcodec && f.vcodec !== 'none') || (!f.acodec || f.acodec === 'none')
-      : Boolean(f.vcodec && f.vcodec !== 'none');
-  const isAudio = (f) => f.acodec && f.acodec !== 'none';
-  const isAudioOnly = (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
-  const isVideoWithAudio = (f) => f.vcodec && f.vcodec !== 'none' && f.acodec && f.acodec !== 'none';
-
-  const videoFormats = formats.filter(isVideo).map(mapStandardFormat);
-  const audioFormats = formats.filter(isAudio).map(mapStandardFormat);
-  const audioOnlyFormats = formats.filter(isAudioOnly).map(mapStandardFormat);
-  const videoWithAudioFormats = formats.filter(isVideoWithAudio).map(mapStandardFormat);
+  const { videoFormats, audioFormats, audioOnlyFormats, videoWithAudioFormats } = partitionFormats(info);
   const uploadDate = safeUploadDate(info);
   const durationStr = formatDuration(info.duration);
   const sizeNum = info.filesize ?? info.filesize_approx ?? null;
