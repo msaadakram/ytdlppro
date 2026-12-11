@@ -143,7 +143,7 @@ const YT_CLIENT_FALLBACKS = [null, 'web', 'android', 'tv'];
  * target succeeded seconds later); rotating chrome -> safari lifts the
  * success rate materially.
  */
-const IMPERSONATE_FALLBACKS = ['chrome', 'safari'];
+const IMPERSONATE_FALLBACKS = ['chrome', 'safari', 'chrome'];
 
 function isBotWallError(msg) {
     return /http error 403|403: forbidden|412|precondition failed|just a moment/i.test(String(msg || ''));
@@ -203,7 +203,8 @@ export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadT
     const impersonateTargets = platform === 'rumble' ? IMPERSONATE_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
-        for (const impersonateTarget of impersonateTargets) {
+        for (let ti = 0; ti < impersonateTargets.length; ti++) {
+            const impersonateTarget = impersonateTargets[ti];
             const args = [
                 '--no-warnings',
                 '--no-playlist',
@@ -232,8 +233,11 @@ export async function fetchInfo(url, platform, { timeoutMs = config.maxDownloadT
                     logger.warn({ platform, client, err: err.message }, 'bot challenge; retrying with next player client');
                     break;
                 }
-                if (platform === 'rumble' && impersonateTarget !== impersonateTargets[impersonateTargets.length - 1] && isBotWallError(err.message)) {
+                if (platform === 'rumble' && ti !== impersonateTargets.length - 1 && isBotWallError(err.message)) {
                     logger.warn({ platform, impersonateTarget, err: err.message }, 'bot wall; retrying with next impersonate target');
+                    // Cloudflare risk scores flap over seconds; a short gap
+                    // before the next fingerprint materially helps.
+                    await new Promise((resolve) => setTimeout(resolve, 4000));
                     continue;
                 }
                 throw err;
@@ -387,7 +391,8 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
     const impersonateTargets = platform === 'rumble' ? IMPERSONATE_FALLBACKS : [null];
     let lastErr = null;
     for (const client of clients) {
-        for (const impersonateTarget of impersonateTargets) {
+        for (let ti = 0; ti < impersonateTargets.length; ti++) {
+            const impersonateTarget = impersonateTargets[ti];
             if (client) setPlayerClient(workArgs, client);
             if (impersonateTarget) setImpersonate(workArgs, impersonateTarget);
             try {
@@ -398,8 +403,9 @@ export async function runDownload(args, platform, { onProgress, onFilename, time
                     logger.warn({ platform, client, err: err.message }, 'download bot challenge; retrying with next player client');
                     break;
                 }
-                if (platform === 'rumble' && impersonateTarget !== impersonateTargets[impersonateTargets.length - 1] && isBotWallError(err.message)) {
+                if (platform === 'rumble' && ti !== impersonateTargets.length - 1 && isBotWallError(err.message)) {
                     logger.warn({ platform, impersonateTarget, err: err.message }, 'download bot wall; retrying with next impersonate target');
+                    await new Promise((resolve) => setTimeout(resolve, 4000));
                     continue;
                 }
                 throw err;
